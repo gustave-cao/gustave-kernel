@@ -55,7 +55,11 @@ pub(crate) fn model_xml(mesh: &Mesh, name: &str) -> String {
     );
     s.push_str("   <mesh>\n    <vertices>\n");
     for p in &mesh.positions {
-        let _ = writeln!(s, "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>", p.x, p.y, p.z);
+        let _ = writeln!(
+            s,
+            "     <vertex x=\"{}\" y=\"{}\" z=\"{}\"/>",
+            p.x, p.y, p.z
+        );
     }
     s.push_str("    </vertices>\n    <triangles>\n");
     for t in &mesh.triangles {
@@ -74,8 +78,7 @@ pub(crate) fn model_xml(mesh: &Mesh, name: &str) -> String {
 pub fn write_3mf<W: Write + Seek>(mesh: &Mesh, name: &str, w: W) -> KResult<()> {
     let zerr = |e: zip::result::ZipError| KernelError::Format(format!("zip: {e}"));
     let mut z = zip::ZipWriter::new(w);
-    let opts =
-        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     z.start_file("[Content_Types].xml", opts).map_err(zerr)?;
     z.write_all(CONTENT_TYPES.as_bytes())?;
     z.start_file("_rels/.rels", opts).map_err(zerr)?;

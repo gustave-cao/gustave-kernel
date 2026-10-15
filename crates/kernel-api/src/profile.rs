@@ -331,12 +331,7 @@ impl Profile {
                 .filter(|&&j| parent[j] == Some(i))
                 .map(|&j| detection.loops[j].clone())
                 .collect();
-            profiles.push(Profile::new(
-                frame,
-                detection.loops[i].clone(),
-                holes,
-                tol,
-            )?);
+            profiles.push(Profile::new(frame, detection.loops[i].clone(), holes, tol)?);
         }
         Ok(profiles)
     }
@@ -363,7 +358,10 @@ impl Profile {
 
     /// Unit normal of the sketch plane in world coordinates (local +Z).
     pub fn normal(&self) -> Vec3 {
-        self.frame.apply_vec(Vec3::Z).normalized().unwrap_or(Vec3::Z)
+        self.frame
+            .apply_vec(Vec3::Z)
+            .normalized()
+            .unwrap_or(Vec3::Z)
     }
 
     /// Maps a local 2D point to world coordinates.
@@ -856,7 +854,12 @@ mod tests {
             center: Point2::new(20.0, 5.0),
             radius: 1.0,
         })];
-        let r = Profile::from_chains(Transform3::IDENTITY, outer, vec![hole], &Tolerance::default());
+        let r = Profile::from_chains(
+            Transform3::IDENTITY,
+            outer,
+            vec![hole],
+            &Tolerance::default(),
+        );
         assert!(matches!(r, Err(KernelError::InvalidProfile(_))));
     }
 
@@ -872,7 +875,12 @@ mod tests {
             center: Point2::new(9.5, 5.0),
             radius: 1.0,
         })];
-        let r = Profile::from_chains(Transform3::IDENTITY, outer, vec![hole], &Tolerance::default());
+        let r = Profile::from_chains(
+            Transform3::IDENTITY,
+            outer,
+            vec![hole],
+            &Tolerance::default(),
+        );
         assert!(matches!(r, Err(KernelError::InvalidProfile(_))));
     }
 
@@ -915,7 +923,11 @@ mod tests {
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0].holes().len(), 1);
         let expected = 10.0 * 10.0 + std::f64::consts::PI * 25.0 - std::f64::consts::PI * 4.0;
-        assert!((profiles[0].area() - expected).abs() < 1e-3, "{}", profiles[0].area());
+        assert!(
+            (profiles[0].area() - expected).abs() < 1e-3,
+            "{}",
+            profiles[0].area()
+        );
     }
 
     #[test]

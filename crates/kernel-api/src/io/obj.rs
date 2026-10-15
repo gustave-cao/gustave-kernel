@@ -47,13 +47,7 @@ pub fn write_obj<W: Write>(mesh: &Mesh, object_name: &str, mut w: W) -> KResult<
         for &i in tris {
             let t = mesh.triangles[i];
             let n = i + 1;
-            writeln!(
-                w,
-                "f {}//{n} {}//{n} {}//{n}",
-                t[0] + 1,
-                t[1] + 1,
-                t[2] + 1
-            )?;
+            writeln!(w, "f {}//{n} {}//{n} {}//{n}", t[0] + 1, t[1] + 1, t[2] + 1)?;
         }
     }
     Ok(())

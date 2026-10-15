@@ -83,7 +83,9 @@ pub(crate) fn extrude(
     check_feature(&params.feature)?;
     if let Some(a) = params.draft_angle {
         if !a.is_finite() {
-            return Err(KernelError::InvalidParameter("draft angle is not finite".into()));
+            return Err(KernelError::InvalidParameter(
+                "draft angle is not finite".into(),
+            ));
         }
         if a.abs() > 1e-12 {
             return Err(KernelError::unsupported(
@@ -94,7 +96,9 @@ pub(crate) fn extrude(
     }
     let d = params.distance;
     if !d.is_finite() {
-        return Err(KernelError::InvalidParameter("distance is not finite".into()));
+        return Err(KernelError::InvalidParameter(
+            "distance is not finite".into(),
+        ));
     }
     if d.abs() <= 1e-9 {
         return Err(KernelError::Degenerate("extrusion distance is zero".into()));
@@ -104,7 +108,9 @@ pub(crate) fn extrude(
         None => normal,
         Some(v) => {
             if !(v.x.is_finite() && v.y.is_finite() && v.z.is_finite()) {
-                return Err(KernelError::InvalidParameter("direction is not finite".into()));
+                return Err(KernelError::InvalidParameter(
+                    "direction is not finite".into(),
+                ));
             }
             v.normalized()
                 .ok_or_else(|| KernelError::Degenerate("zero extrusion direction".into()))?
@@ -124,13 +130,11 @@ pub(crate) fn extrude(
     let flat = flatten(profile, chord)?;
     let cap = cap_triangles(&flat)?;
     let n = flat.pts.len() as u32;
-    let frame = profile.frame();
     let mut positions = Vec::with_capacity(2 * n as usize);
     for k in [d0, d1] {
         let off = dir * k;
         positions.extend(flat.pts.iter().map(|p| profile.to_world(*p) + off));
     }
-    let _ = frame;
     let mut faces = Faces::default();
     let f_start = faces.id(TopoId::new(&params.feature, FaceRole::StartCap));
     let f_end = faces.id(TopoId::new(&params.feature, FaceRole::EndCap));
@@ -211,6 +215,9 @@ pub(crate) fn revolve(
             "revolution axis must lie in the sketch plane".into(),
         ));
     }
+    // The profile and the angular sampling each get half of the chordal budget, so the
+    // swept surface stays within `chord` of the exact one.
+    let chord = 0.5 * chord;
     let flat = flatten(profile, chord)?;
     let world: Vec<Point3> = flat.pts.iter().map(|p| profile.to_world(*p)).collect();
     let o = ax.origin;
@@ -290,7 +297,7 @@ pub(crate) fn revolve(
     let mut faces = Faces::default();
     let mut triangles = Vec::new();
     let mut face_ids = Vec::new();
-    let mut push = |t: [u32; 3], f: u32, triangles: &mut Vec<[u32; 3]>, face_ids: &mut Vec<u32>| {
+    let push = |t: [u32; 3], f: u32, triangles: &mut Vec<[u32; 3]>, face_ids: &mut Vec<u32>| {
         if t[0] != t[1] && t[1] != t[2] && t[0] != t[2] {
             triangles.push(t);
             face_ids.push(f);
@@ -302,7 +309,12 @@ pub(crate) fn revolve(
         let fe = faces.id(TopoId::new(&params.feature, FaceRole::EndCap));
         for t in &cap {
             let [a, b, c] = t.map(|i| i as usize);
-            push([vid(a, 0), vid(c, 0), vid(b, 0)], fs, &mut triangles, &mut face_ids);
+            push(
+                [vid(a, 0), vid(c, 0), vid(b, 0)],
+                fs,
+                &mut triangles,
+                &mut face_ids,
+            );
             push(
                 [vid(a, steps), vid(b, steps), vid(c, steps)],
                 fe,

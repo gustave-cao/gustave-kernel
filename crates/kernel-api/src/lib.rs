@@ -35,7 +35,7 @@ pub use profile::{
     point_in_polygon, polygon_curves, polygon_signed_area, segments_intersect,
 };
 
-/// Re-export of the math crate used in the public API.
-pub use gustave_math;
 /// Re-export of the 2D geometry crate used in the public API.
 pub use gustave_geom;
+/// Re-export of the math crate used in the public API.
+pub use gustave_math;

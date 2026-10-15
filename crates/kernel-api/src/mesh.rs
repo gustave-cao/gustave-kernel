@@ -63,7 +63,8 @@ fn tri_normal(a: Point3, b: Point3, c: Point3) -> Vec3 {
 
 fn det3(t: &Transform3) -> f64 {
     let m = &t.m;
-    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
@@ -82,7 +83,9 @@ impl Mesh {
         }
         let nv = positions.len();
         if triangles.iter().flatten().any(|&i| i as usize >= nv) {
-            return Err(KernelError::InvalidShape("vertex index out of range".into()));
+            return Err(KernelError::InvalidShape(
+                "vertex index out of range".into(),
+            ));
         }
         if face_ids.iter().any(|&f| f as usize >= faces.len()) {
             return Err(KernelError::InvalidShape("face index out of range".into()));
@@ -174,7 +177,8 @@ impl Mesh {
 
     /// Counts edge uses (see [`EdgeStats`]).
     pub fn edge_stats(&self) -> EdgeStats {
-        let mut uses: HashMap<(u32, u32), (u32, u32)> = HashMap::with_capacity(self.triangles.len() * 2);
+        let mut uses: HashMap<(u32, u32), (u32, u32)> =
+            HashMap::with_capacity(self.triangles.len() * 2);
         for t in &self.triangles {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);

@@ -48,6 +48,19 @@ pub fn triangulate(
     outer: &[Point2],
     holes: &[Vec<Point2>],
 ) -> Result<Vec<[u32; 3]>, TriangulationError> {
+    triangulate_with_tolerance(outer, holes, 0.0)
+}
+
+/// Like [`triangulate`], with a flatness tolerance: a vertex closer than `flat_tol` to
+/// the line through its neighbours is treated as flat (never an ear tip), and a flat
+/// vertex closer than `flat_tol` to a candidate diagonal blocks that ear. This avoids
+/// sliver triangles along nearly straight chains of vertices (as produced by
+/// booleans), at the price of exactness: use `0.0` for exact predicates only.
+pub fn triangulate_with_tolerance(
+    outer: &[Point2],
+    holes: &[Vec<Point2>],
+    flat_tol: f64,
+) -> Result<Vec<[u32; 3]>, TriangulationError> {
     if outer.len() < 3 {
         return Err(TriangulationError::TooFewPoints);
     }
@@ -78,9 +91,10 @@ pub fn triangulate(
     let mut order: Vec<usize> = (0..hole_loops.len()).collect();
     order.sort_by(|&a, &b| max_x(&hole_loops[b]).total_cmp(&max_x(&hole_loops[a])));
     for &hi in &order {
-        poly = bridge_hole(&pts, poly, &hole_loops[hi]).ok_or(TriangulationError::BridgeFailed(hi))?;
+        poly =
+            bridge_hole(&pts, poly, &hole_loops[hi]).ok_or(TriangulationError::BridgeFailed(hi))?;
     }
-    Ok(ear_clip(&pts, &poly))
+    Ok(ear_clip(&pts, &poly, flat_tol.max(0.0)))
 }
 
 /// Connects `hole` (CW) into `poly` (CCW, possibly already bridged).
@@ -193,7 +207,29 @@ fn bridge_hole(pts: &[Point2], poly: Vec<u32>, hole: &[u32]) -> Option<Vec<u32>>
 }
 
 /// Ear clipping of a (weakly) simple CCW polygon given as indices into `pts`.
-fn ear_clip(pts: &[Point2], poly: &[u32]) -> Vec<[u32; 3]> {
+/// Distance from `q` to the line through `a` and `b` (or to `a` if they coincide).
+fn line_distance(a: Point2, b: Point2, q: Point2) -> f64 {
+    let d = b - a;
+    let l = d.length();
+    if l == 0.0 {
+        return q.distance(a);
+    }
+    (d.cross(q - a) / l).abs()
+}
+
+/// Distance from `q` to the segment `[a, b]`.
+fn segment_distance(a: Point2, b: Point2, q: Point2) -> f64 {
+    let d = b - a;
+    let l2 = d.length_squared();
+    let t = if l2 > 0.0 {
+        ((q - a).dot(d) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    q.distance(a + d * t)
+}
+
+fn ear_clip(pts: &[Point2], poly: &[u32], tol: f64) -> Vec<[u32; 3]> {
     let n = poly.len();
     let mut tris = Vec::with_capacity(n.saturating_sub(2));
     if n < 3 {
@@ -204,15 +240,26 @@ fn ear_clip(pts: &[Point2], poly: &[u32]) -> Vec<[u32; 3]> {
     let mut next: Vec<usize> = (0..n).map(|i| (i + 1) % n).collect();
     let mut alive = vec![true; n];
     // Reflex (or flat) flags, updated as vertices are removed.
-    let mut reflex: Vec<bool> = (0..n).map(|i| orient(p(prev[i]), p(i), p(next[i])) <= 0).collect();
+    // "Reflex" here means "not strictly convex": reflex or (nearly) flat.
+    let not_convex = |a: Point2, b: Point2, c: Point2| {
+        orient(a, b, c) <= 0 || (tol > 0.0 && line_distance(a, c, b) <= tol)
+    };
+    let mut reflex: Vec<bool> = (0..n)
+        .map(|i| not_convex(p(prev[i]), p(i), p(next[i])))
+        .collect();
     let mut reflex_list: Vec<usize> = (0..n).filter(|&i| reflex[i]).collect();
     let mut remaining = n;
     let mut cur = 0usize;
     let mut stalled = 0usize;
-    let is_ear = |i: usize, prev: &[usize], next: &[usize], reflex: &[bool], alive: &[bool], list: &[usize]| {
+    let is_ear = |i: usize,
+                  prev: &[usize],
+                  next: &[usize],
+                  reflex: &[bool],
+                  alive: &[bool],
+                  list: &[usize]| {
         let (ia, ic) = (prev[i], next[i]);
         let (a, b, c) = (p(ia), p(i), p(ic));
-        if orient(a, b, c) <= 0 {
+        if not_convex(a, b, c) {
             return false;
         }
         let (minx, maxx) = (a.x.min(b.x).min(c.x), a.x.max(b.x).max(c.x));
@@ -227,10 +274,13 @@ fn ear_clip(pts: &[Point2], poly: &[u32]) -> Vec<[u32; 3]> {
                 continue;
             }
             let q = p(k);
-            if q.x < minx || q.x > maxx || q.y < miny || q.y > maxy {
+            if q.x < minx - tol || q.x > maxx + tol || q.y < miny - tol || q.y > maxy + tol {
                 continue;
             }
             if orient(a, b, q) >= 0 && orient(b, c, q) >= 0 && orient(c, a, q) >= 0 {
+                return false;
+            }
+            if tol > 0.0 && segment_distance(a, c, q) <= tol {
                 return false;
             }
         }
@@ -246,7 +296,7 @@ fn ear_clip(pts: &[Point2], poly: &[u32]) -> Vec<[u32; 3]> {
             remaining -= 1;
             for v in [a, c] {
                 let was = reflex[v];
-                reflex[v] = orient(p(prev[v]), p(v), p(next[v])) <= 0;
+                reflex[v] = not_convex(p(prev[v]), p(v), p(next[v]));
                 if reflex[v] && !was {
                     reflex_list.push(v);
                 }
@@ -268,7 +318,8 @@ fn ear_clip(pts: &[Point2], poly: &[u32]) -> Vec<[u32; 3]> {
             let mut pick = None;
             let mut k = start;
             loop {
-                if orient(p(prev[k]), p(k), p(next[k])) == 0 {
+                let (a, c) = (p(prev[k]), p(next[k]));
+                if orient(a, p(k), c) == 0 || (tol > 0.0 && line_distance(a, c, p(k)) <= tol) {
                     pick = Some(k);
                     break;
                 }
@@ -299,7 +350,7 @@ fn ear_clip(pts: &[Point2], poly: &[u32]) -> Vec<[u32; 3]> {
             remaining -= 1;
             for v in [a, c] {
                 let was = reflex[v];
-                reflex[v] = orient(p(prev[v]), p(v), p(next[v])) <= 0;
+                reflex[v] = not_convex(p(prev[v]), p(v), p(next[v]));
                 if reflex[v] && !was {
                     reflex_list.push(v);
                 }
@@ -416,13 +467,14 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(200))]
         #[test]
         fn star_polygons_with_holes(
-            radii in prop::collection::vec(0.5f64..1.0, 3..60),
+            radii in prop::collection::vec(0.5f64..1.0, 12..60),
             hole_radii in prop::collection::vec(prop::collection::vec(0.5f64..1.0, 3..12), 0..4),
             reverse in any::<bool>(),
         ) {
             let mut outer = star(&radii, 0.0, 0.0, 100.0);
             if reverse { outer.reverse(); }
-            // Holes in disjoint cells of the inner disk (radius 50 is always inside).
+            // Holes in disjoint cells of the inner disk: with at least 12 vertices at radius
+            // >= 50, every edge stays farther than 43 from the centre.
             let holes: Vec<Vec<Point2>> = hole_radii.iter().enumerate().map(|(k, r)| {
                 let a = std::f64::consts::FRAC_PI_2 * k as f64 + 0.3;
                 star(r, 25.0 * a.cos(), 25.0 * a.sin(), 8.0)

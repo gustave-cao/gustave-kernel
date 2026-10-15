@@ -125,7 +125,9 @@ fn f32_at(d: &[u8], o: usize) -> f64 {
 
 fn read_binary(data: &[u8], limits: &StlLimits) -> KResult<Vec<[Point3; 3]>> {
     if data.len() < 84 {
-        return Err(KernelError::Format("binary STL shorter than its header".into()));
+        return Err(KernelError::Format(
+            "binary STL shorter than its header".into(),
+        ));
     }
     let n = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
     if n > limits.max_triangles {
