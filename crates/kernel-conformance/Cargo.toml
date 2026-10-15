@@ -1,0 +1,22 @@
+[package]
+name = "kernel-conformance"
+description = "Conformance suite for implementations of the Gustave kernel interface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+gustave-math = { workspace = true }
+gustave-geom = { workspace = true }
+kernel-api = { workspace = true }
+serde_json = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+kernel-mesh = { workspace = true }
+
+[lints]
+workspace = true
