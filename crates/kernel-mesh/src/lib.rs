@@ -8,9 +8,14 @@
 //! booleans (BSP-tree clipping followed by welding and re-triangulation) return closed
 //! meshes, and every triangle carries a persistent face name.
 //!
-//! Fillets, chamfers, shells and drafted extrusions answer
+//! Chamfers (exact: equal distances or distance + angle) and fillets (rolling ball
+//! approximated by facets within the chordal tolerance) are built on the straight
+//! edges between planar faces — every edge of a polyhedral solid — as tools combined by
+//! booleans, with mitred chains and spherical corners where three filleted edges meet
+//! (see the `blend` module). Shells and drafted extrusions answer
 //! [`KernelError::Unsupported`].
 
+mod blend;
 mod csg;
 mod mass;
 mod sweep;
@@ -21,9 +26,9 @@ pub use triangulate::{TriangulationError, triangulate, triangulate_with_toleranc
 
 use kernel_api::gustave_math::{BBox3, Transform3};
 use kernel_api::{
-    BooleanKind, EdgeRef, ExtrudeParams, FaceDescriptor, KResult, Kernel, KernelError,
-    MassProperties, Mesh, Op, Profile, RevolveParams, TessellationTolerance, TopoHistory, TopoId,
-    ValidityReport,
+    BooleanKind, ChamferParams, EdgeDescriptor, EdgeId, EdgeRef, ExtrudeParams, FaceDescriptor,
+    FilletParams, KResult, Kernel, KernelError, MassProperties, Mesh, Op, Profile, RevolveParams,
+    TessellationTolerance, TopoHistory, TopoId, ValidityReport, VertexDescriptor,
 };
 use std::sync::Arc;
 
@@ -125,6 +130,28 @@ impl MeshKernel {
     fn unsupported<T>(&self, what: &str) -> KResult<T> {
         Err(KernelError::unsupported(BACKEND_NAME, what))
     }
+
+    fn csg_tolerances(&self) -> csg::CsgTolerances {
+        csg::CsgTolerances {
+            plane_eps: self.options.plane_epsilon,
+            weld: self.options.weld_tolerance,
+        }
+    }
+
+    fn blended(
+        &self,
+        shape: &MeshSolid,
+        edges: &[EdgeId],
+        how: blend::BlendShape,
+        feature: &str,
+    ) -> KResult<Op<MeshSolid>> {
+        let (mesh, history) =
+            blend::blend(shape.mesh(), edges, how, feature, self.csg_tolerances())?;
+        Ok(Op {
+            shape: MeshSolid::new_unchecked(mesh),
+            history,
+        })
+    }
 }
 
 impl Kernel for MeshKernel {
@@ -166,16 +193,8 @@ impl Kernel for MeshKernel {
                 "feature name must not be empty".into(),
             ));
         }
-        let (mesh, history) = csg::boolean(
-            a.mesh(),
-            b.mesh(),
-            kind,
-            feature,
-            csg::CsgTolerances {
-                plane_eps: self.options.plane_epsilon,
-                weld: self.options.weld_tolerance,
-            },
-        )?;
+        let (mesh, history) =
+            csg::boolean(a.mesh(), b.mesh(), kind, feature, self.csg_tolerances())?;
         Ok(Op {
             shape: MeshSolid::new_unchecked(mesh),
             history,
@@ -208,22 +227,65 @@ impl Kernel for MeshKernel {
 
     fn fillet(
         &self,
-        _shape: &MeshSolid,
-        _edges: &[EdgeRef],
-        _radius: f64,
-        _feature: &str,
+        shape: &MeshSolid,
+        edges: &[EdgeRef],
+        radius: f64,
+        feature: &str,
     ) -> KResult<Op<MeshSolid>> {
-        self.unsupported("fillet")
+        let edges: Vec<EdgeId> = edges.iter().map(EdgeId::from).collect();
+        self.fillet_edges(shape, &FilletParams::new(feature, edges, radius))
     }
 
     fn chamfer(
         &self,
-        _shape: &MeshSolid,
-        _edges: &[EdgeRef],
-        _distance: f64,
-        _feature: &str,
+        shape: &MeshSolid,
+        edges: &[EdgeRef],
+        distance: f64,
+        feature: &str,
     ) -> KResult<Op<MeshSolid>> {
-        self.unsupported("chamfer")
+        let edges: Vec<EdgeId> = edges.iter().map(EdgeId::from).collect();
+        self.chamfer_edges(shape, &ChamferParams::equal(feature, edges, distance))
+    }
+
+    fn chamfer_edges(&self, shape: &MeshSolid, p: &ChamferParams) -> KResult<Op<MeshSolid>> {
+        self.blended(
+            shape,
+            &p.edges,
+            blend::BlendShape::Chamfer {
+                distance: p.distance,
+                angle: p.angle,
+                reference: p.reference_face.as_ref(),
+            },
+            &p.feature,
+        )
+    }
+
+    fn fillet_edges(&self, shape: &MeshSolid, p: &FilletParams) -> KResult<Op<MeshSolid>> {
+        let chordal = p
+            .chordal_tolerance
+            .unwrap_or(self.options.chordal_tolerance);
+        if !(chordal.is_finite() && chordal > 0.0) {
+            return Err(KernelError::InvalidParameter(
+                "chordal tolerance must be positive".into(),
+            ));
+        }
+        self.blended(
+            shape,
+            &p.edges,
+            blend::BlendShape::Fillet {
+                radius: p.radius,
+                chordal,
+            },
+            &p.feature,
+        )
+    }
+
+    fn edges(&self, shape: &MeshSolid) -> KResult<Vec<EdgeDescriptor>> {
+        Ok(shape.mesh().topology().edge_descriptors())
+    }
+
+    fn vertices(&self, shape: &MeshSolid) -> KResult<Vec<VertexDescriptor>> {
+        Ok(shape.mesh().topology().vertex_descriptors())
     }
 
     fn shell(

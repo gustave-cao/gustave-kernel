@@ -11,6 +11,7 @@ authors.workspace = true
 [dependencies]
 gustave-math = { workspace = true }
 gustave-geom = { workspace = true }
+gustave-topo-naming = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

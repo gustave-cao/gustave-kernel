@@ -279,3 +279,36 @@ fn open_meshes_are_rejected_by_the_writer() {
     assert!(r.is_err());
     assert!(write_step(&[], &opts()).is_err());
 }
+
+#[test]
+fn filleted_and_chamfered_solids_round_trip() {
+    let k = MeshKernel::new();
+    let s = boxed(&k, [0.0, 0.0, 0.0], [30.0, 20.0, 10.0], "B");
+    let edges: Vec<kernel_api::EdgeId> = k
+        .edges(&s)
+        .expect("edges")
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    let f = k
+        .fillet_edges(&s, &kernel_api::FilletParams::new("F", edges, 2.0))
+        .expect("fillet")
+        .shape;
+    let top = kernel_api::EdgeId::new(
+        kernel_api::TopoId::new("B", kernel_api::FaceRole::StartCap),
+        kernel_api::TopoId::new(
+            "B",
+            kernel_api::FaceRole::Side {
+                loop_index: 0,
+                segment_index: 0,
+            },
+        ),
+    );
+    let c = k
+        .chamfer_edges(&s, &kernel_api::ChamferParams::equal("C", vec![top], 3.0))
+        .expect("chamfer")
+        .shape;
+    let (_, back) = roundtrip(&[("rounded", f.mesh()), ("bevelled", c.mesh())], &opts());
+    assert_same(f.mesh(), &back[0]);
+    assert_same(c.mesh(), &back[1]);
+}

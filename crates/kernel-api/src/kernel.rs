@@ -2,7 +2,9 @@
 
 use crate::error::{KResult, KernelError};
 use crate::mesh::Mesh;
-use crate::naming::{EdgeRef, FaceDescriptor, TopoHistory, TopoId};
+use crate::naming::{
+    EdgeDescriptor, EdgeId, EdgeRef, FaceDescriptor, TopoHistory, TopoId, VertexDescriptor,
+};
 use crate::profile::Profile;
 use gustave_math::{BBox3, Point3, Transform3, Vec3};
 use serde::{Deserialize, Serialize};
@@ -88,6 +90,65 @@ pub enum BooleanKind {
     Difference,
     /// `a ∩ b`.
     Intersection,
+}
+
+/// Parameters of a chamfer (bevel) on edges.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChamferParams {
+    /// Name of the feature; prefixes the names of the bevel faces
+    /// ([`crate::FaceRole::Chamfer`]).
+    pub feature: String,
+    /// Edges to bevel (a name without piece rank selects every piece).
+    pub edges: Vec<EdgeId>,
+    /// Setback measured on the reference face from the edge (mm); on both faces when
+    /// `angle` is `None`.
+    pub distance: f64,
+    /// Angle between the reference face and the bevel (radians, in `(0, π − dihedral)`);
+    /// `None` = equal distances on both faces.
+    pub angle: Option<f64>,
+    /// Face on which `distance` is measured when `angle` is set (default: the first
+    /// face of each edge name).
+    pub reference_face: Option<TopoId>,
+}
+
+impl ChamferParams {
+    /// Equal-distance chamfer.
+    pub fn equal(feature: impl Into<String>, edges: Vec<EdgeId>, distance: f64) -> Self {
+        Self {
+            feature: feature.into(),
+            edges,
+            distance,
+            angle: None,
+            reference_face: None,
+        }
+    }
+}
+
+/// Parameters of a constant-radius fillet (round) on edges.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilletParams {
+    /// Name of the feature; prefixes the names of the round faces
+    /// ([`crate::FaceRole::Fillet`], [`crate::FaceRole::Corner`]).
+    pub feature: String,
+    /// Edges to round (a name without piece rank selects every piece).
+    pub edges: Vec<EdgeId>,
+    /// Radius (mm).
+    pub radius: f64,
+    /// Maximum chordal deviation of a faceted approximation (default: the kernel's
+    /// [`Kernel::approximation_tolerance`]); ignored by exact kernels.
+    pub chordal_tolerance: Option<f64>,
+}
+
+impl FilletParams {
+    /// Fillet with the kernel's default tolerance.
+    pub fn new(feature: impl Into<String>, edges: Vec<EdgeId>, radius: f64) -> Self {
+        Self {
+            feature: feature.into(),
+            edges,
+            radius,
+            chordal_tolerance: None,
+        }
+    }
 }
 
 /// Mass properties of a solid (homogeneous density).
@@ -244,4 +305,52 @@ pub trait Kernel: Send + Sync {
 
     /// Named faces of the shape with their geometric signature.
     fn faces(&self, shape: &Self::Shape) -> KResult<Vec<FaceDescriptor>>;
+
+    /// Named edges of the shape (default: derived from [`Kernel::tessellate`] by
+    /// [`Mesh::topology`]).
+    fn edges(&self, shape: &Self::Shape) -> KResult<Vec<EdgeDescriptor>> {
+        Ok(self
+            .tessellate(shape, &TessellationTolerance::default())?
+            .topology()
+            .edge_descriptors())
+    }
+
+    /// Named vertices of the shape (default: derived from [`Kernel::tessellate`]).
+    fn vertices(&self, shape: &Self::Shape) -> KResult<Vec<VertexDescriptor>> {
+        Ok(self
+            .tessellate(shape, &TessellationTolerance::default())?
+            .topology()
+            .vertex_descriptors())
+    }
+
+    /// Chamfer with full options (distance + angle, edge pieces). The default
+    /// implementation forwards an equal-distance chamfer of whole edges to
+    /// [`Kernel::chamfer`] and answers [`KernelError::Unsupported`] otherwise.
+    fn chamfer_edges(
+        &self,
+        shape: &Self::Shape,
+        params: &ChamferParams,
+    ) -> KResult<Op<Self::Shape>> {
+        if params.angle.is_some() || params.edges.iter().any(|e| e.index.is_some()) {
+            return Err(KernelError::unsupported(
+                self.name(),
+                "chamfer with an angle or on edge pieces",
+            ));
+        }
+        let edges: Vec<EdgeRef> = params.edges.iter().map(EdgeId::to_edge_ref).collect();
+        self.chamfer(shape, &edges, params.distance, &params.feature)
+    }
+
+    /// Fillet with full options (tolerance, edge pieces). The default implementation
+    /// forwards whole edges to [`Kernel::fillet`].
+    fn fillet_edges(&self, shape: &Self::Shape, params: &FilletParams) -> KResult<Op<Self::Shape>> {
+        if params.edges.iter().any(|e| e.index.is_some()) {
+            return Err(KernelError::unsupported(
+                self.name(),
+                "fillet on edge pieces",
+            ));
+        }
+        let edges: Vec<EdgeRef> = params.edges.iter().map(EdgeId::to_edge_ref).collect();
+        self.fillet(shape, &edges, params.radius, &params.feature)
+    }
 }

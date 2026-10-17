@@ -14,26 +14,88 @@ use gustave_geom::Curve2;
 use gustave_math::{BBox2, Orientation, Point2, Point3, Tolerance, Transform3, Vec3, orient2d};
 use serde::{Deserialize, Serialize};
 
-/// One curve of a profile loop, with its traversal direction and stable tag.
+/// One curve of a profile loop, oriented in traversal order, with its stable tag.
+///
+/// Conception (français) : la courbe est stockée **dans le sens de parcours** de la
+/// boucle (un arc parcouru en sens horaire est un [`Curve2::ArcCw`], obtenu par
+/// [`Curve2::reversed`], exact). L'ancien drapeau `reversed`, qui contournait
+/// l'absence d'arcs horaires dans `gustave-geom`, n'est plus utilisé : il est replié
+/// dans la courbe à la construction des boucles et des profils, et à la lecture des
+/// données sérialisées qui le portent encore (compatibilité des fichiers).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "SegmentRepr", into = "SegmentRepr")]
 pub struct ProfileSegment {
-    /// The underlying curve (arcs are always stored counter-clockwise by `gustave-geom`).
+    /// The underlying curve, oriented in traversal order.
     pub curve: Curve2,
-    /// `true` when the loop traverses the curve from its end to its start.
+    /// Legacy traversal flag: `true` when the loop traverses `curve` from its end to its
+    /// start. Always `false` for segments built or normalized by this crate.
+    #[deprecated(
+        since = "0.1.0",
+        note = "curves are stored in traversal order (`Curve2::reversed`, `Curve2::ArcCw`); \
+                use `ProfileSegment::normalized` to fold a legacy flag into the curve"
+    )]
     pub reversed: bool,
     /// Stable identifier of the segment (typically the sketch entity index). Used in
     /// persistent face names such as [`crate::FaceRole::Side`].
     pub tag: u32,
 }
 
+/// Serialized form of a [`ProfileSegment`] (the legacy `reversed` flag is read, never
+/// written).
+#[derive(Serialize, Deserialize)]
+struct SegmentRepr {
+    curve: Curve2,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    reversed: bool,
+    tag: u32,
+}
+
+impl From<SegmentRepr> for ProfileSegment {
+    fn from(r: SegmentRepr) -> Self {
+        let curve = if r.reversed {
+            r.curve.reversed()
+        } else {
+            r.curve
+        };
+        ProfileSegment::new(curve, r.tag)
+    }
+}
+
+impl From<ProfileSegment> for SegmentRepr {
+    fn from(s: ProfileSegment) -> Self {
+        let s = s.normalized();
+        SegmentRepr {
+            curve: s.curve,
+            reversed: false,
+            tag: s.tag,
+        }
+    }
+}
+
+#[allow(deprecated)]
 impl ProfileSegment {
-    /// Creates a forward segment.
+    /// Creates a segment traversing `curve` in its own direction.
     pub fn new(curve: Curve2, tag: u32) -> Self {
         Self {
             curve,
             reversed: false,
             tag,
         }
+    }
+
+    /// Folds a legacy `reversed` flag into the curve (exact reversal, tag kept).
+    pub fn normalized(self) -> Self {
+        if self.reversed {
+            Self::new(self.curve.reversed(), self.tag)
+        } else {
+            self
+        }
+    }
+
+    /// The same segment traversed in the opposite direction (tag kept).
+    pub fn reversed_segment(&self) -> Self {
+        let s = self.clone().normalized();
+        Self::new(s.curve.reversed(), s.tag)
     }
 
     /// First point in traversal order.
@@ -99,6 +161,10 @@ impl LoopPolygon {
 impl ProfileLoop {
     /// Creates a loop from already oriented segments.
     pub fn new(segments: Vec<ProfileSegment>, tag: u32) -> Self {
+        let segments = segments
+            .into_iter()
+            .map(ProfileSegment::normalized)
+            .collect();
         Self { segments, tag }
     }
 
@@ -112,10 +178,9 @@ impl ProfileLoop {
             .into_iter()
             .zip(flags)
             .enumerate()
-            .map(|(i, (curve, reversed))| ProfileSegment {
-                curve,
-                reversed,
-                tag: i as u32,
+            .map(|(i, (curve, reversed))| {
+                let curve = if reversed { curve.reversed() } else { curve };
+                ProfileSegment::new(curve, i as u32)
             })
             .collect();
         Ok(Self { segments, tag })
@@ -125,7 +190,7 @@ impl ProfileLoop {
     pub fn reverse(&mut self) {
         self.segments.reverse();
         for s in &mut self.segments {
-            s.reversed = !s.reversed;
+            *s = s.reversed_segment();
         }
     }
 
@@ -234,10 +299,12 @@ impl Profile {
                 "linear tolerance must be positive and finite".into(),
             ));
         };
+        // Loops built field by field may still carry legacy `reversed` flags.
+        let normalize = |l: ProfileLoop| ProfileLoop::new(l.segments, l.tag);
         let mut p = Profile {
             frame,
-            outer,
-            holes,
+            outer: normalize(outer),
+            holes: holes.into_iter().map(normalize).collect(),
         };
         p.validate(lin)?;
         Ok(p)
@@ -749,11 +816,12 @@ pub fn detect_loops(curves: &[Curve2], tol: f64) -> LoopDetection {
         let mut reversed = false;
         for _ in 0..comp.len() {
             let i = open[k];
-            segments.push(ProfileSegment {
-                curve: curves[i].clone(),
-                reversed,
-                tag: i as u32,
-            });
+            let curve = if reversed {
+                curves[i].reversed()
+            } else {
+                curves[i].clone()
+            };
+            segments.push(ProfileSegment::new(curve, i as u32));
             let exit_end = if reversed { 2 * k } else { 2 * k + 1 };
             let node = node_of_end[exit_end];
             let Some(&next_end) = incident[node].iter().find(|&&e| e != exit_end) else {
@@ -814,6 +882,88 @@ mod tests {
         let mut tags: Vec<u32> = p.outer().segments.iter().map(|s| s.tag).collect();
         tags.sort_unstable();
         assert_eq!(tags, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn curves_are_stored_in_traversal_order_without_flag() {
+        // Outer square with a clockwise hole circle and an arc traversed clockwise.
+        let arc = Curve2::Arc(Arc2 {
+            center: Point2::new(5.0, 10.0),
+            radius: 5.0,
+            start_angle: 0.0,
+            end_angle: std::f64::consts::PI,
+        });
+        let outer = vec![
+            line((0.0, 0.0), (10.0, 0.0)),
+            line((10.0, 0.0), (10.0, 10.0)),
+            arc,
+            line((0.0, 10.0), (0.0, 0.0)),
+        ];
+        let hole = vec![Curve2::Circle(Circle2 {
+            center: Point2::new(5.0, 5.0),
+            radius: 2.0,
+        })];
+        let p = Profile::from_chains(
+            Transform3::IDENTITY,
+            outer,
+            vec![hole],
+            &Tolerance::default(),
+        )
+        .expect("profile");
+        for l in p.loops() {
+            let n = l.segments.len();
+            for (i, s) in l.segments.iter().enumerate() {
+                assert!(!s.reversed, "no legacy flag");
+                let next = &l.segments[(i + 1) % n];
+                assert!(s.curve.end().distance(next.curve.start()) < 1e-9);
+            }
+        }
+        // The CCW arc from (10,10) to (0,10) is traversed as given: still CCW.
+        assert!(matches!(p.outer().segments[2].curve, Curve2::Arc(_)));
+        // The hole is clockwise: an exact clockwise full circle.
+        assert!(p.holes()[0].segments[0].curve.is_clockwise_arc());
+        assert!(p.polygons(0.01)[1].signed_area() < 0.0);
+        let area = 100.0 + 0.5 * std::f64::consts::PI * 25.0 - std::f64::consts::PI * 4.0;
+        assert!((p.area() - area).abs() < 1e-3, "{}", p.area());
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn legacy_reversed_flag_is_folded_on_read_and_never_written() {
+        let c = line((0.0, 0.0), (1.0, 0.0));
+        let legacy = serde_json::json!({
+            "curve": serde_json::to_value(&c).expect("curve"),
+            "reversed": true,
+            "tag": 7,
+        });
+        let s: ProfileSegment = serde_json::from_value(legacy).expect("legacy");
+        assert!(!s.reversed);
+        assert_eq!(s.tag, 7);
+        assert_eq!(s.start(), Point2::new(1.0, 0.0));
+        assert_eq!(s.curve.start(), Point2::new(1.0, 0.0));
+        let json = serde_json::to_value(&s).expect("ser");
+        assert!(json.get("reversed").is_none(), "{json}");
+        let back: ProfileSegment = serde_json::from_value(json).expect("de");
+        assert_eq!(back, s);
+        // A loop built field by field with legacy flags is normalized by Profile::new.
+        let pts = [(0.0, 0.0), (0.0, 4.0), (3.0, 4.0), (3.0, 0.0)];
+        let segs: Vec<ProfileSegment> = (0..4)
+            .map(|i| ProfileSegment {
+                // Each line given backwards, flagged as traversed end → start.
+                curve: line(pts[(i + 1) % 4], pts[i]),
+                reversed: true,
+                tag: i as u32,
+            })
+            .collect();
+        let lp = ProfileLoop {
+            segments: segs,
+            tag: 0,
+        };
+        let p = Profile::new(Transform3::IDENTITY, lp, vec![], &Tolerance::default())
+            .expect("legacy loop");
+        assert!(p.outer().segments.iter().all(|s| !s.reversed));
+        assert!((p.area() - 12.0).abs() < 1e-9);
     }
 
     #[test]

@@ -171,6 +171,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gustave-topo-naming"
+version = "0.1.0"
+dependencies = [
+ "gustave-math",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -198,6 +209,7 @@ version = "0.1.0"
 dependencies = [
  "gustave-geom",
  "gustave-math",
+ "gustave-topo-naming",
  "proptest",
  "serde",
  "serde_json",

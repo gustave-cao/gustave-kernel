@@ -1,0 +1,21 @@
+[package]
+name = "gustave-topo-naming"
+description = "Persistent topological naming for the Gustave CAD suite: history-derived face, edge and vertex identifiers and a four-step reference resolution."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+gustave-math = { workspace = true }
+thiserror = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+proptest = { workspace = true }
+
+[lints]
+workspace = true

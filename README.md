@@ -5,22 +5,27 @@ et suite de conformance. Spécification : `docs/01-ARCHITECTURE.md` §2–§3 et
 `docs/adr/0002-noyau-geometrique.md` du dépôt méta.
 
 - Licence : Apache-2.0
-- Statut : `kernel-api`, `kernel-mesh`, `kernel-conformance` et `kernel-step` (STEP) utilisables ; backend OCCT
-  (`kernel-occt-sys`, `kernel-occt`) à venir.
+- Statut : `gustave-topo-naming`, `kernel-api`, `kernel-mesh` (avec chanfreins et congés),
+  `kernel-conformance` (avec le corpus de nommage topologique) et `kernel-step` (STEP)
+  utilisables ; backend OCCT (`kernel-occt-sys`, `kernel-occt`) à venir.
 
 ## Crates
 
 | Crate | Rôle |
 |---|---|
-| `kernel-api` | Trait `Kernel` indépendant du backend, `Profile` (régions planes validées), nommage topologique persistant (`TopoId`, `TopoHistory`, `resolve`), `Mesh`, formats d'échange (STL binaire/ASCII, OBJ, glTF binaire `.glb`, 3MF ; lecture STL). |
-| `kernel-mesh` | Backend polyédrique : solides = maillages triangulés fermés. Extrusion, révolution, booléens BSP, transformations, propriétés de masse exactes pour le maillage. |
-| `kernel-conformance` | Cas de conformance génériques (`run_all(&impl Kernel)`) : volumes analytiques, booléens, nommage persistant, exports relisibles, erreurs typées. |
+| `gustave-topo-naming` | Nommage topologique persistant, indépendant du backend : `TopoId` (faces), `EdgeId` (arêtes), `VertexId` (sommets), forme texte aller-retour (`Display` / `FromStr`), `TopoHistory`, descripteurs géométriques, résolution en 4 étapes (`Resolver` : nom exact → lignée → géométrie → `NeedsRepair` avec candidats). |
+| `kernel-api` | Trait `Kernel` indépendant du backend (dont `edges`, `vertices`, `chamfer_edges`, `fillet_edges`), `Profile` (régions planes validées), réexport du nommage (`gustave-topo-naming`), topologie nommée d'un maillage (`Mesh::topology` : arêtes et sommets nommés), `Mesh`, formats d'échange (STL binaire/ASCII, OBJ, glTF binaire `.glb`, 3MF ; lecture STL). |
+| `kernel-mesh` | Backend polyédrique : solides = maillages triangulés fermés. Extrusion, révolution, booléens BSP, chanfreins (exacts) et congés (facettés), transformations, propriétés de masse exactes pour le maillage. |
+| `kernel-conformance` | Cas de conformance génériques (`run_all(&impl Kernel)`) : volumes analytiques, booléens, chanfreins / congés, nommage persistant, **corpus de régression du nommage** (`corpus`), exports relisibles, erreurs typées. |
 | `kernel-step` | STEP (ISO 10303-21, schémas AP214 / AP242) : analyseur/écrivain du format d'échange, export des solides polyédriques en B-rep à faces planes, import des B-rep (plans, cylindres, cônes, sphères, tores, B-splines) en maillages fermés, unités, structure produit, assemblages. |
 
 Dépendances : `gustave-math` et `gustave-geom` (dépôt `gustave-core`, par chemin + version),
 `thiserror`, `serde`, `serde_json`, `zip` — toutes sous licences permissives
 (MIT/Apache-2.0/Zlib/BSD), voir `deny.toml`. `kernel-step` n'ajoute aucune dépendance
-externe (`kernel-api`, `kernel-mesh` pour la triangulation, `thiserror`).
+externe (`kernel-api`, `kernel-mesh` pour la triangulation, `thiserror`) ;
+`gustave-topo-naming` ne dépend que de `gustave-math`, `serde` et `thiserror` (le plan,
+doc 02, le plaçait dans `gustave-core` : il vit ici, à côté de son seul utilisateur, et
+s'en extraira tel quel).
 
 ## Conception
 
@@ -31,18 +36,53 @@ d'esquisse, rigide). La construction valide : boucles fermées à la tolérance 
 segments non dégénérés, absence d'auto-intersection et d'intersection entre boucles,
 trous intérieurs et non imbriqués. L'orientation est normalisée (extérieur trigonométrique,
 trous horaires) **sans changer les étiquettes** (`tag`) des segments, qui servent au
-nommage persistant. `Profile::from_curves` retrouve les boucles dans un ensemble de
+nommage persistant. Chaque segment stocke sa courbe **dans le sens de parcours** : un arc
+ou un cercle parcouru en sens horaire devient un `Curve2::ArcCw` (`Curve2::reversed`,
+exact). L'ancien drapeau `ProfileSegment::reversed` (contournement d'avant les arcs
+horaires) est déprécié : toujours faux après construction, replié dans la courbe par
+`Profile::new` / `ProfileSegment::normalized` et à la lecture des données sérialisées qui
+le portent encore ; il n'est plus jamais écrit. `Profile::from_curves` retrouve les boucles dans un ensemble de
 courbes non ordonnées (appariement des extrémités), les imbrique par inclusion et produit
 un profil par contour extérieur (les îlots dans un trou deviennent des profils).
 
-### Nommage topologique persistant
+### Nommage topologique persistant (`gustave-topo-naming`)
 Chaque face reçoit un `TopoId { feature, role }` dérivé de son **origine** :
 `StartCap`, `EndCap`, `Side { loop_index, segment_index }` (extrusion),
 `Revolved { … }` (révolution), `FromInput { input, original }` (booléens),
-`Imported { index }`. Chaque opération renvoie un `TopoHistory`
-(généré / modifié / supprimé). `resolve` retrouve la face courante d'une référence avec la
-priorité : origine exacte → descendance (historiques et emboîtement `FromInput`) →
-correspondance géométrique (normale + centroïde) → échec explicite.
+`Imported { index }`, `Fillet { edge }` / `Chamfer { edge }` (face créée à la place d'une
+arête), `Corner { vertex }` (coin sphérique d'un congé). Forme texte :
+`Extrude1/side[2:5]`, `Extrude1/end`, `Cut1/in0(Extrude1/side[2:5])`,
+`Fillet1/fillet[Extrude1/end & Extrude1/side[2:5]]`, relue par `FromStr` (grammaire
+documentée dans `parse`, récursion bornée, jamais de panique — test de propriétés).
+
+Une **arête** (`EdgeId`) est nommée par ses deux faces triées, `A & B`, plus un rang
+`#k` quand ces deux faces se touchent en plusieurs morceaux (rang déterminé par les noms
+des sommets d'extrémité, donc topologique) ; un **sommet** (`VertexId`) par ses faces,
+`A & B & C`. `Mesh::topology` extrait d'un maillage nommé les arêtes nommées (chaînes
+d'arêtes de maillage entre deux faces, coupées aux sommets où se rencontrent au moins trois
+faces ; boucles fermées pour le bord d'un cylindre), leur convexité, et les sommets.
+
+Chaque opération renvoie un `TopoHistory` (généré / modifié / supprimé). Le `Resolver`
+retrouve une référence mémorisée (nom + signature géométrique) en **quatre étapes** :
+1. nom exact ;
+2. **même lignée génératrice** : historiques, emboîtement `in<k>(…)` des booléens et même
+   générateur (`TopoId::root`, ce qui survit au réordonnancement des booléens) ; une arête
+   scindée par un enlèvement de matière se résout en tous ses morceaux ;
+3. correspondance géométrique : normale / centroïde / aire (face), direction / milieu /
+   longueur (arête), position (sommet) ;
+4. erreur typée `NeedsRepair` (« à réparer ») avec les candidats classés (les entités de
+   la même lignée d'abord, puis les plus proches).
+
+L'ancienne fonction `resolve` (faces seulement) reste disponible.
+
+**Corpus de régression** (`kernel_conformance::corpus`, exécuté par `run_all`) : pour
+chaque scénario, quelles références survivent et à quelle étape — changement de cote
+(tout exact), ajout puis retrait d'un segment d'esquisse (faces exactes, arête et sommet
+du coin coupé « à réparer » avec les arêtes du nouveau segment en tête des candidats),
+réordonnancement de deux booléens (tout par lignée, même géométrie), face et arêtes
+scindées par une rainure (l'arête se résout en deux morceaux rangés), congé puis
+changement de rayon (faces exactes, arête arrondie « à réparer », arêtes du congé
+exactes d'un rayon à l'autre).
 
 ### Backend polyédrique (`kernel-mesh`)
 Approximatif **par construction** et honnête là-dessus : les courbes et la révolution sont
@@ -65,11 +105,35 @@ borné par `aire × tolérance` (valeur exposée par `Kernel::approximation_tole
   sommets, suppression des éclats, insertion des sommets en jonction en T, fusion des
   fragments coplanaires d'une même face, suppression des sommets colinéaires et
   re-triangulation → maillage fermé 2-variété (vérifié ; sinon `BooleanFailed`).
+- **Chanfreins et congés** (`blend`) sur les arêtes droites (toute arête nommée d'un
+  solide polyédrique est une chaîne de segments droits entre faces planes), construits
+  comme un **outil** retiré (arête convexe) ou ajouté (arête concave) par booléen :
+  section dans le plan perpendiculaire au segment — corde du chanfrein (distances égales,
+  ou distance + angle depuis la face de référence : `λ = d·sin α / sin(φ + α)` sur l'autre
+  face), arc du congé (boule roulante tangente aux deux plans, recul `r / tan(φ/2)`,
+  `N` cordes inscrites telles que l'écart cordal reste sous la tolérance) — prolongée d'une
+  marge hors de la matière pour éviter toute face coplanaire. Les segments qui se suivent
+  en partageant une face et la même convexité forment une **chaîne** balayée d'un seul
+  tenant avec des **onglets** (plan bissecteur) : arêtes facettées tangentes (bord d'un
+  cylindre, chaîne fermée), contour d'une face. Extrémités : plan de la seule autre face du
+  sommet (prolongé au-delà si elle est devant, coupé exactement si c'est un mur), sinon plan
+  perpendiculaire. **Coins** : là où trois arêtes convexes congées de même rayon se
+  rencontrent (coin de boîte), les tubes s'arrêtent sur les plans perpendiculaires passant
+  par le centre de la boule tangente aux trois faces et une cellule de coin (cône polaire
+  privé de la boule, triangle sphérique maillé en grille de même pas que les arcs) ferme le
+  tout — le coin est donc l'octant de sphère du solide arrondi exact. Deux arêtes traitées
+  qui se rencontrent sur une face commune donnent un onglet (intersection des deux
+  cylindres, l'arête non traitée reste vive) ; trois arêtes chanfreinées donnent un coin
+  en pointe de diamant (`V = abc − 2d²(a + b + c) + 6d³` pour toutes les arêtes d'une
+  boîte, vérifié). Arêtes convexes et concaves ensemble : les concaves d'abord, puis les
+  convexes sur le résultat, la chaîne convexe continuant sur le nouveau congé concave.
+  Les faces modifiées gardent leur nom ; nouvelles faces `<fonction>/fillet[<arête>]`,
+  `<fonction>/chamfer[<arête>]`, `<fonction>/corner[<sommet>]`. Erreurs typées : taille
+  trop grande pour une face (vérifiée), tube qui se replierait, faces à moins de 18°.
 - **Propriétés de masse** exactes pour le maillage : tétraèdres signés depuis le centre de
   la boîte englobante, moments d'ordre 2 par la formule des moments barycentriques,
   tenseur d'inertie ramené au centre de gravité.
-- **Non pris en charge** (réponse `KernelError::Unsupported`) : congés, chanfreins, coques,
-  dépouille.
+- **Non pris en charge** (réponse `KernelError::Unsupported`) : coques, dépouille.
 
 ### Formats d'échange (`kernel_api::io`)
 Écrits à partir des spécifications publiques : STL binaire et ASCII, OBJ (un groupe par
@@ -139,15 +203,29 @@ cd crates/kernel-step/fuzz && cargo +nightly fuzz run read           # fuzzing d
 | Booléens de deux sphères de 10 200 triangles (union / différence / intersection) | ≈ 115 / 80 / 50 ms |
 | Import STEP d'un cylindre / d'une sphère (r = 10, tolérance 0,01 mm) | ≈ 3 / 39 ms (280 / 9 200 triangles) |
 | Import STEP d'un tore complet R = 20, r = 5 | ≈ 290 ms (28 500 triangles) |
+| Congé des 12 arêtes d'une boîte 20 × 30 × 40, r = 4 (profil de test, `opt-level = 1`) | ≈ 24 ms (1 450 triangles) |
+| Chanfrein des 12 arêtes de la même boîte (profil de test) | ≈ 3 ms |
+| Congé du bord d'un cylindre R = 10, r = 2 (chaîne fermée de facettes, profil de test) | ≈ 22 ms |
 
 ## Limites connues
-- Géométrie approchée (facettes) ; pas de B-rep exact, pas de congés/chanfreins/coques.
+- Géométrie approchée (facettes) ; pas de B-rep exact, pas de coques. Les congés sont
+  facettés (écart ≤ tolérance cordale, volume vérifié contre les formules analytiques :
+  arête seule, boîte entièrement arrondie `a'b'c' + 2r(a'b' + b'c' + c'a') + πr²(a' + b' + c')
+  + 4/3 πr³`, contour en onglets, bord de cylindre par Pappus) ; les chanfreins sont exacts.
+- Congés/chanfreins : coin sphérique seulement au sommet convexe de trois arêtes de même
+  rayon ayant exactement trois faces planes ; ailleurs, intersection des outils (onglet,
+  pointe de diamant) ; à un sommet de plus de trois faces, la chaîne s'arrête sur le plan
+  perpendiculaire (approximation). Rayon variable, recul (setback) et congé sur faces
+  courbes exactes : à venir avec le noyau B-rep. Une sélection qui fait se replier l'outil
+  (rayon plus grand que la courbure d'une chaîne) ou des sommets très mêlés peuvent
+  échouer avec `InvalidParameter` / `BooleanFailed` (jamais de solide invalide renvoyé).
 - `tessellate` renvoie le maillage du solide : une tolérance plus fine que celle du noyau
   ne peut pas être honorée sans la géométrie exacte.
 - Les configurations en contact par une arête ou un sommet seulement donnent un résultat
   non 2-variété, signalé par `BooleanFailed` plutôt que renvoyé silencieusement.
-- Le nommage des arêtes (`EdgeRef`) est défini par paire de faces adjacentes ; le backend
-  polyédrique ne l'exploite pas encore.
+- Le rang `#k` d'un morceau d'arête est topologique dans les cas courants, positionnel
+  pour des boucles fermées identiques ; une référence à un morceau précis passe alors par la
+  signature géométrique.
 - STEP : l'export est polyédrique (faces planes ; pas de cylindres exacts tant qu'il n'y a
   pas de noyau B-rep) ; pas de PMI AP242. Non lus (signalés) : `SURFACE_OF_REVOLUTION`,
   `SURFACE_OF_LINEAR_EXTRUSION`, `OFFSET_SURFACE`, B-splines sans nœuds explicites, solides

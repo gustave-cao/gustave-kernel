@@ -6,6 +6,10 @@
 //! differ from the exact one by at most `surface area × tolerance`). Operations a
 //! backend reports as [`KernelError::Unsupported`] are skipped, never failed.
 //!
+//! The [`corpus`] module is the regression corpus of topological naming (which
+//! references survive a dimension change, an added/removed sketch segment, reordered
+//! booleans, a face split by a cut, a fillet), run as part of [`run_all`].
+//!
 //! ```no_run
 //! # fn demo<K: kernel_api::Kernel>(kernel: &K) {
 //! let report = kernel_conformance::run_all(kernel);
@@ -100,12 +104,15 @@ macro_rules! ensure {
     };
 }
 
+pub mod corpus;
+pub use corpus::Expect;
+
 /// A case: name and function.
 pub type Case<K> = (&'static str, fn(&K) -> Outcome);
 
 /// All cases of the suite.
 pub fn cases<K: Kernel>() -> Vec<Case<K>> {
-    vec![
+    let mut all: Vec<Case<K>> = vec![
         ("plate_with_holes_volume", plate_with_holes_volume::<K>),
         ("revolved_cylinder_volume", revolved_cylinder_volume::<K>),
         (
@@ -130,7 +137,14 @@ pub fn cases<K: Kernel>() -> Vec<Case<K>> {
         ("export_glb_readable", export_glb_readable::<K>),
         ("export_3mf_readable", export_3mf_readable::<K>),
         ("export_obj_readable", export_obj_readable::<K>),
-    ]
+        ("chamfer_box_edges_exact", chamfer_box_edges_exact::<K>),
+        (
+            "fillet_box_edges_within_bound",
+            fillet_box_edges_within_bound::<K>,
+        ),
+    ];
+    all.extend(corpus::corpus::<K>());
+    all
 }
 
 /// Runs every case and returns the reports.
@@ -745,5 +759,50 @@ pub fn export_obj_readable<K: Kernel>(k: &K) -> Outcome {
             }
         }
         Ok(())
+    })())
+}
+
+/// Equal-distance chamfers of a box edge and of all its edges have the exact volumes
+/// (`abc − d²L/2`, and `abc − 2d²(a + b + c) + 6d³` with notched corners).
+pub fn chamfer_box_edges_exact<K: Kernel>(k: &K) -> Outcome {
+    finish((|| {
+        let (a, b, c, d) = (20.0, 30.0, 40.0, 2.0);
+        let s = make_box(k, Point3::ORIGIN, Vec3::new(a, b, c), "B")?;
+        let e = kernel_api::EdgeId::new(TopoId::new("B", FaceRole::EndCap), side("B", 0));
+        let one = k.chamfer_edges(&s, &kernel_api::ChamferParams::equal("C", vec![e], d))?;
+        check_valid(k, &one.shape, "chamfer")?;
+        let (v, _) = volume_of(k, &one.shape)?;
+        let exact = a * b * c - 0.5 * d * d * a;
+        ensure!((v - exact).abs() < 1e-6 * exact, "one edge: {v} vs {exact}");
+        let all: Vec<kernel_api::EdgeId> = k.edges(&s)?.into_iter().map(|e| e.id).collect();
+        ensure!(all.len() == 12, "a box has 12 edges, got {}", all.len());
+        let op = k.chamfer_edges(&s, &kernel_api::ChamferParams::equal("C", all, d))?;
+        check_valid(k, &op.shape, "chamfer all")?;
+        let (v, _) = volume_of(k, &op.shape)?;
+        let exact = a * b * c - 2.0 * d * d * (a + b + c) + 6.0 * d * d * d;
+        ensure!(
+            (v - exact).abs() < 1e-6 * exact,
+            "all edges: {v} vs {exact}"
+        );
+        Ok(())
+    })())
+}
+
+/// Rounding every edge of a box gives the rounded box `(a', b', c') ⊕ ball(r)` within
+/// the approximation bound of the backend.
+pub fn fillet_box_edges_within_bound<K: Kernel>(k: &K) -> Outcome {
+    finish((|| {
+        let (a, b, c, r) = (20.0, 30.0, 40.0, 4.0);
+        let s = make_box(k, Point3::ORIGIN, Vec3::new(a, b, c), "B")?;
+        let all: Vec<kernel_api::EdgeId> = k.edges(&s)?.into_iter().map(|e| e.id).collect();
+        let op = k.fillet_edges(&s, &kernel_api::FilletParams::new("F", all, r))?;
+        check_valid(k, &op.shape, "fillet")?;
+        let (v, area) = volume_of(k, &op.shape)?;
+        let (x, y, z) = (a - 2.0 * r, b - 2.0 * r, c - 2.0 * r);
+        let exact = x * y * z
+            + 2.0 * r * (x * y + y * z + z * x)
+            + PI * r * r * (x + y + z)
+            + 4.0 / 3.0 * PI * r * r * r;
+        check_volume("rounded box", v, area, exact, k.approximation_tolerance())
     })())
 }

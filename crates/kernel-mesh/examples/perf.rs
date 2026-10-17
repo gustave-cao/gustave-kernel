@@ -105,5 +105,25 @@ fn main() -> Result<(), Box<dyn Error>> {
             r.shape.mesh().volume()
         );
     }
+
+    // Fillet / chamfer of the 12 edges of a 20 × 30 × 40 box.
+    let bp = Profile::rectangle(Transform3::IDENTITY, 0.0, 0.0, 20.0, 30.0)?;
+    let bx = k.extrude(&bp, &ExtrudeParams::new("Box", 40.0))?.shape;
+    let edges: Vec<kernel_api::EdgeId> = k.edges(&bx)?.into_iter().map(|e| e.id).collect();
+    let t = Instant::now();
+    let f = k.fillet_edges(&bx, &kernel_api::FilletParams::new("F", edges.clone(), 4.0))?;
+    println!(
+        "fillet 12 box edges, r = 4        : {:>8.2} ms ({} triangles, valid: {})",
+        t.elapsed().as_secs_f64() * 1e3,
+        f.shape.mesh().triangle_count(),
+        k.check(&f.shape).is_valid()
+    );
+    let t = Instant::now();
+    let c = k.chamfer_edges(&bx, &kernel_api::ChamferParams::equal("C", edges, 2.0))?;
+    println!(
+        "chamfer 12 box edges, d = 2       : {:>8.2} ms (valid: {})",
+        t.elapsed().as_secs_f64() * 1e3,
+        k.check(&c.shape).is_valid()
+    );
     Ok(())
 }
