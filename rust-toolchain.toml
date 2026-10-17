@@ -1,0 +1,7 @@
+# Chaîne d'outils de développement et de CI : Rust stable avec rustfmt et clippy.
+# La version minimale supportée (MSRV) est `rust-version` du Cargo.toml du workspace ;
+# le job « msrv » de la CI la vérifie (`cargo +<msrv> check`).
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
