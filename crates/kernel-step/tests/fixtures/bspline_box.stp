@@ -1,0 +1,139 @@
+ISO-10303-21;
+HEADER;
+/* Hand-written fixture for the Gustave project (Apache-2.0): 10 mm cube whose top face
+   is a bi-quadratic (rational, weights 1) B-spline dome, centre control point raised by
+   3 mm; one top edge is a quadratic B-spline curve. Exact volume 1000 + 100*3/9. */
+FILE_DESCRIPTION(('B-spline fixture'),'2;1');
+FILE_NAME('bspline_box.stp','2026-10-17T00:00:00',('Gustave contributors'),(''),'hand-written','hand-written','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
+ENDSEC;
+DATA;
+#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#14=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10))REPRESENTATION_CONTEXT('',''));
+#20=ADVANCED_BREP_SHAPE_REPRESENTATION('dome',(#30),#14);
+#30=MANIFOLD_SOLID_BREP('dome',#31);
+#31=CLOSED_SHELL('',(#200,#210,#220,#230,#240,#250));
+/* points and vertices */
+#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(10.,0.,0.));
+#3=CARTESIAN_POINT('',(10.,10.,0.));
+#4=CARTESIAN_POINT('',(0.,10.,0.));
+#5=CARTESIAN_POINT('',(0.,0.,10.));
+#6=CARTESIAN_POINT('',(10.,0.,10.));
+#7=CARTESIAN_POINT('',(10.,10.,10.));
+#8=CARTESIAN_POINT('',(0.,10.,10.));
+#11=VERTEX_POINT('',#1);
+#12=VERTEX_POINT('',#2);
+#13=VERTEX_POINT('',#3);
+#15=VERTEX_POINT('',#4);
+#16=VERTEX_POINT('',#5);
+#17=VERTEX_POINT('',#6);
+#18=VERTEX_POINT('',#7);
+#19=VERTEX_POINT('',#8);
+/* directions */
+#40=DIRECTION('',(1.,0.,0.));
+#41=DIRECTION('',(0.,1.,0.));
+#42=DIRECTION('',(0.,0.,1.));
+#43=DIRECTION('',(-1.,0.,0.));
+#44=DIRECTION('',(0.,-1.,0.));
+#45=VECTOR('',#40,10.);
+#46=VECTOR('',#41,10.);
+#47=VECTOR('',#42,10.);
+#48=VECTOR('',#43,10.);
+#49=VECTOR('',#44,10.);
+/* edges: bottom E1..E4, top E5..E8, verticals E9..E12 */
+#51=EDGE_CURVE('E1',#11,#12,#61,.T.);
+#61=LINE('',#1,#45);
+#52=EDGE_CURVE('E2',#12,#13,#62,.T.);
+#62=LINE('',#2,#46);
+#53=EDGE_CURVE('E3',#13,#15,#63,.T.);
+#63=LINE('',#3,#48);
+#54=EDGE_CURVE('E4',#15,#11,#64,.T.);
+#64=LINE('',#4,#49);
+#55=EDGE_CURVE('E5',#16,#17,#65,.T.);
+#65=B_SPLINE_CURVE_WITH_KNOTS('',2,(#5,#66,#6),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);
+#66=CARTESIAN_POINT('',(5.,0.,10.));
+#56=EDGE_CURVE('E6',#17,#18,#67,.T.);
+#67=LINE('',#6,#46);
+#57=EDGE_CURVE('E7',#18,#19,#68,.T.);
+#68=LINE('',#7,#48);
+#58=EDGE_CURVE('E8',#19,#16,#69,.T.);
+#69=LINE('',#8,#49);
+#71=EDGE_CURVE('E9',#11,#16,#81,.T.);
+#81=LINE('',#1,#47);
+#72=EDGE_CURVE('E10',#12,#17,#82,.T.);
+#82=LINE('',#2,#47);
+#73=EDGE_CURVE('E11',#13,#18,#83,.T.);
+#83=LINE('',#3,#47);
+#74=EDGE_CURVE('E12',#15,#19,#84,.T.);
+#84=LINE('',#4,#47);
+/* bottom: plane axis +Z, face normal -Z (same_sense .F.) */
+#200=ADVANCED_FACE('bottom',(#201),#203,.F.);
+#201=FACE_OUTER_BOUND('',#202,.T.);
+#202=EDGE_LOOP('',(#204,#205,#206,#207));
+#204=ORIENTED_EDGE('',*,*,#54,.F.);
+#205=ORIENTED_EDGE('',*,*,#53,.F.);
+#206=ORIENTED_EDGE('',*,*,#52,.F.);
+#207=ORIENTED_EDGE('',*,*,#51,.F.);
+#203=PLANE('',#208);
+#208=AXIS2_PLACEMENT_3D('',#1,#42,#40);
+/* top: B-spline dome */
+#210=ADVANCED_FACE('top',(#211),#300,.T.);
+#211=FACE_OUTER_BOUND('',#212,.T.);
+#212=EDGE_LOOP('',(#214,#215,#216,#217));
+#214=ORIENTED_EDGE('',*,*,#55,.T.);
+#215=ORIENTED_EDGE('',*,*,#56,.T.);
+#216=ORIENTED_EDGE('',*,*,#57,.T.);
+#217=ORIENTED_EDGE('',*,*,#58,.T.);
+/* front y=0, normal -Y */
+#220=ADVANCED_FACE('front',(#221),#223,.T.);
+#221=FACE_OUTER_BOUND('',#222,.T.);
+#222=EDGE_LOOP('',(#224,#225,#226,#227));
+#224=ORIENTED_EDGE('',*,*,#51,.T.);
+#225=ORIENTED_EDGE('',*,*,#72,.T.);
+#226=ORIENTED_EDGE('',*,*,#55,.F.);
+#227=ORIENTED_EDGE('',*,*,#71,.F.);
+#223=PLANE('',#228);
+#228=AXIS2_PLACEMENT_3D('',#1,#44,#40);
+/* right x=10, normal +X */
+#230=ADVANCED_FACE('right',(#231),#233,.T.);
+#231=FACE_OUTER_BOUND('',#232,.T.);
+#232=EDGE_LOOP('',(#234,#235,#236,#237));
+#234=ORIENTED_EDGE('',*,*,#52,.T.);
+#235=ORIENTED_EDGE('',*,*,#73,.T.);
+#236=ORIENTED_EDGE('',*,*,#56,.F.);
+#237=ORIENTED_EDGE('',*,*,#72,.F.);
+#233=PLANE('',#238);
+#238=AXIS2_PLACEMENT_3D('',#2,#40,#41);
+/* back y=10, normal +Y */
+#240=ADVANCED_FACE('back',(#241),#243,.T.);
+#241=FACE_OUTER_BOUND('',#242,.T.);
+#242=EDGE_LOOP('',(#244,#245,#246,#247));
+#244=ORIENTED_EDGE('',*,*,#53,.T.);
+#245=ORIENTED_EDGE('',*,*,#74,.T.);
+#246=ORIENTED_EDGE('',*,*,#57,.F.);
+#247=ORIENTED_EDGE('',*,*,#73,.F.);
+#243=PLANE('',#248);
+#248=AXIS2_PLACEMENT_3D('',#3,#41,#43);
+/* left x=0, normal -X */
+#250=ADVANCED_FACE('left',(#251),#253,.T.);
+#251=FACE_OUTER_BOUND('',#252,.T.);
+#252=EDGE_LOOP('',(#254,#255,#256,#257));
+#254=ORIENTED_EDGE('',*,*,#54,.T.);
+#255=ORIENTED_EDGE('',*,*,#71,.T.);
+#256=ORIENTED_EDGE('',*,*,#58,.F.);
+#257=ORIENTED_EDGE('',*,*,#74,.F.);
+#253=PLANE('',#258);
+#258=AXIS2_PLACEMENT_3D('',#4,#43,#44);
+/* the dome: complex (rational) B-spline surface, control points [u][v] */
+#300=(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,((#5,#301,#8),(#302,#303,#304),(#6,#305,#7)),
+  .UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS((3,3),(3,3),(0.,1.),(0.,1.),
+  .UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(((1.,1.,1.),
+  (1.,1.,1.),(1.,1.,1.)))REPRESENTATION_ITEM('dome')SURFACE());
+#301=CARTESIAN_POINT('',(0.,5.,10.));
+#302=CARTESIAN_POINT('',(5.,0.,10.));
+#303=CARTESIAN_POINT('',(5.,5.,13.));
+#304=CARTESIAN_POINT('',(5.,10.,10.));
+#305=CARTESIAN_POINT('',(10.,5.,10.));
+ENDSEC;
+END-ISO-10303-21;

@@ -1,0 +1,26 @@
+# Cibles cargo-fuzz (nightly) : `cargo +nightly fuzz run read` depuis ce dossier.
+# Hors du workspace (membres `crates/*` seulement) ; sur stable, les tests de propriétés
+# `tests/fuzz.rs` jouent le même rôle.
+[package]
+name = "kernel-step-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+kernel-step = { path = ".." }
+
+[[bin]]
+name = "read"
+path = "fuzz_targets/read.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

@@ -1,0 +1,21 @@
+[package]
+name = "kernel-step"
+description = "STEP (ISO 10303-21 exchange structure, AP214 / AP242 schemas) reader and writer for the Gustave kernel: part 21 parser/writer, planar B-rep export, B-rep import with tessellation of analytic and B-spline surfaces, assemblies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+gustave-math = { workspace = true }
+kernel-api = { workspace = true }
+kernel-mesh = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

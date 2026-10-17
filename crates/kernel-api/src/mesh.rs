@@ -419,7 +419,11 @@ pub fn weld_map(points: &[Point3], tol: f64) -> Vec<u32> {
         'search: for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
-                    if let Some(list) = grid.get(&(cx + dx, cy + dy, cz + dz)) {
+                    if let Some(list) = grid.get(&(
+                        cx.wrapping_add(dx),
+                        cy.wrapping_add(dy),
+                        cz.wrapping_add(dz),
+                    )) {
                         for &r in list {
                             if points[r as usize].distance(*p) <= tol {
                                 found = Some(r);
@@ -475,6 +479,16 @@ pub(crate) mod tests {
         ];
         let faces = vec![TopoId::new("box", FaceRole::Imported { index: 0 })];
         Mesh::new(positions, triangles, vec![0; 12], faces).expect("valid")
+    }
+
+    #[test]
+    fn weld_map_survives_huge_coordinates() {
+        let p = [
+            Point3::new(1e300, -1e300, 0.0),
+            Point3::new(1e300, -1e300, 0.0),
+            Point3::new(f64::MAX, f64::MIN, 1.0),
+        ];
+        assert_eq!(weld_map(&p, 1e-6), vec![0, 0, 2]);
     }
 
     #[test]

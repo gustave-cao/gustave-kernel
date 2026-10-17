@@ -5,7 +5,7 @@ et suite de conformance. Spécification : `docs/01-ARCHITECTURE.md` §2–§3 et
 `docs/adr/0002-noyau-geometrique.md` du dépôt méta.
 
 - Licence : Apache-2.0
-- Statut : `kernel-api`, `kernel-mesh` et `kernel-conformance` utilisables ; backend OCCT
+- Statut : `kernel-api`, `kernel-mesh`, `kernel-conformance` et `kernel-step` (STEP) utilisables ; backend OCCT
   (`kernel-occt-sys`, `kernel-occt`) à venir.
 
 ## Crates
@@ -15,10 +15,12 @@ et suite de conformance. Spécification : `docs/01-ARCHITECTURE.md` §2–§3 et
 | `kernel-api` | Trait `Kernel` indépendant du backend, `Profile` (régions planes validées), nommage topologique persistant (`TopoId`, `TopoHistory`, `resolve`), `Mesh`, formats d'échange (STL binaire/ASCII, OBJ, glTF binaire `.glb`, 3MF ; lecture STL). |
 | `kernel-mesh` | Backend polyédrique : solides = maillages triangulés fermés. Extrusion, révolution, booléens BSP, transformations, propriétés de masse exactes pour le maillage. |
 | `kernel-conformance` | Cas de conformance génériques (`run_all(&impl Kernel)`) : volumes analytiques, booléens, nommage persistant, exports relisibles, erreurs typées. |
+| `kernel-step` | STEP (ISO 10303-21, schémas AP214 / AP242) : analyseur/écrivain du format d'échange, export des solides polyédriques en B-rep à faces planes, import des B-rep (plans, cylindres, cônes, sphères, tores, B-splines) en maillages fermés, unités, structure produit, assemblages. |
 
 Dépendances : `gustave-math` et `gustave-geom` (dépôt `gustave-core`, par chemin + version),
 `thiserror`, `serde`, `serde_json`, `zip` — toutes sous licences permissives
-(MIT/Apache-2.0/Zlib/BSD), voir `deny.toml`.
+(MIT/Apache-2.0/Zlib/BSD), voir `deny.toml`. `kernel-step` n'ajoute aucune dépendance
+externe (`kernel-api`, `kernel-mesh` pour la triangulation, `thiserror`).
 
 ## Conception
 
@@ -76,6 +78,46 @@ JSON/BIN alignés sur 4 octets, mise à l'échelle mm → m optionnelle), 3MF (a
 `[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model`). Lecteur STL binaire/ASCII avec
 limites (taille, nombre de triangles), ne panique jamais (tests de propriétés).
 
+### STEP (`kernel-step`)
+Écrit à partir de la connaissance publique du format ISO 10303-21 et des schémas EXPRESS
+diffusés librement (doc 05 du dépôt méta : format 🟢) ; aucun texte de la norme, aucun
+code d'une autre implémentation, fichiers de test écrits à la main
+(`crates/kernel-step/tests/fixtures/PROVENANCE.md`).
+
+- **Format d'échange** (`part21`) : lexique complet (chaînes avec `''`, `\\`, `\S\`,
+  `\P?\`, `\X\hh`, `\X2\…\X0\`, `\X4\…\X0\` ; commentaires ; réels `1.E-07` ;
+  énumérations ; binaires ; mots-clés utilisateur `!`), en-tête, sections DATA multiples,
+  sections ANCHOR/REFERENCE/SIGNATURE ignorées, instances complexes `(A() B() …)`,
+  paramètres typés `LENGTH_MEASURE(…)`. Un premier passage découpe les instances, chacune
+  n'est décodée qu'au premier accès (`StepFile::get`, mise en cache) ; les références sont
+  résolues à la demande (références en avant permises). `validate()` décode tout et liste
+  les références pendantes. Limites (`Limits`) : taille, nombre d'instances, profondeur,
+  longueur de chaîne. Écrivain `Part21Writer` (identifiants consécutifs, réels relus à
+  l'identique, chaînes échappées en ASCII).
+- **Export** (`write_step`) : les triangles adjacents coplanaires **portant le même nom de
+  face** sont regroupés (union-find, vérification de planéité), les bords chaînés en
+  boucles (boucle extérieure + trous), les sommets colinéaires partagés par exactement deux
+  faces retirés. Sortie `MANIFOLD_SOLID_BREP` / `CLOSED_SHELL` / `ADVANCED_FACE` (PLANE,
+  EDGE_LOOP, ORIENTED_EDGE, EDGE_CURVE + LINE, VERTEX_POINT partagés) ou, en option,
+  `FACETED_BREP` (POLY_LOOP) ; PRODUCT / PRODUCT_DEFINITION / SHAPE_DEFINITION_REPRESENTATION,
+  millimètres, radians, stéradians, incertitude, couleurs (`STYLED_ITEM` + `COLOUR_RGB`),
+  plusieurs solides → assemblage (NEXT_ASSEMBLY_USAGE_OCCURRENCE, ITEM_DEFINED_TRANSFORMATION,
+  CONTEXT_DEPENDENT_SHAPE_REPRESENTATION). En-tête AP214 (`AUTOMOTIVE_DESIGN`) ou AP242.
+- **Import** (`read_step`) : `MANIFOLD_SOLID_BREP`, `FACETED_BREP`, `BREP_WITH_VOIDS`
+  (coques orientées), faces `ADVANCED_FACE` / `FACE_SURFACE` / `FACE` / `ORIENTED_FACE`,
+  boucles d'arêtes, polygonales et sommets. Surfaces : plan, cylindre, cône, sphère, tore,
+  B-spline (avec nœuds, rationnelle, instance complexe ; évaluation de de Boor écrite ici),
+  `RECTANGULAR_TRIMMED_SURFACE`. Courbes : droite, cercle, ellipse, polyligne, B-spline,
+  `TRIMMED_CURVE`, `SURFACE_CURVE` / `SEAM_CURVE`. Chaque arête est échantillonnée **une
+  seule fois** (étanchéité) ; chaque face est triangulée dans son plan paramétrique : boucles
+  déroulées sur les surfaces périodiques, boucles faisant le tour refermées par couture ou
+  par le pôle, sommets aux pôles, triangulation de Delaunay contrainte (bascules de Lawson),
+  points intérieurs espacés selon la courbure, raffinement jusqu'à la tolérance cordale.
+  Unités converties en mm (SI préfixées, unités converties comme le pouce ou le degré),
+  noms de produit, couleurs, placements d'assemblage (relations avec transformation et
+  `MAPPED_ITEM`, une occurrence = un solide placé). Les entités non prises en charge sont
+  comptées dans `ImportReport::unsupported` et les approximations décrites dans `issues`.
+
 ## Utilisation
 
 ```sh
@@ -83,6 +125,8 @@ cargo test                                     # tests unitaires, propriétés, 
 cargo clippy --all-targets -- -D warnings
 cargo run --release -p kernel-mesh --example plate -- /tmp/sortie   # plaque + exports
 cargo run --release -p kernel-mesh --example perf                   # mesures
+cargo run --release -p kernel-step --example step_info -- piece.stp  # contenu d'un STEP
+cd crates/kernel-step/fuzz && cargo +nightly fuzz run read           # fuzzing du lecteur
 ```
 
 ## Performances mesurées (release, machine de CI 4 cœurs)
@@ -93,6 +137,8 @@ cargo run --release -p kernel-mesh --example perf                   # mesures
 | Extrusion d'un profil non convexe de 1000 segments | ≈ 1,5 ms (budget : 50 ms, testé) |
 | Plaque 100×50 avec 4 trous moins une rainure (exemple `plate`) | ≈ 5 ms |
 | Booléens de deux sphères de 10 200 triangles (union / différence / intersection) | ≈ 115 / 80 / 50 ms |
+| Import STEP d'un cylindre / d'une sphère (r = 10, tolérance 0,01 mm) | ≈ 3 / 39 ms (280 / 9 200 triangles) |
+| Import STEP d'un tore complet R = 20, r = 5 | ≈ 290 ms (28 500 triangles) |
 
 ## Limites connues
 - Géométrie approchée (facettes) ; pas de B-rep exact, pas de congés/chanfreins/coques.
@@ -102,3 +148,9 @@ cargo run --release -p kernel-mesh --example perf                   # mesures
   non 2-variété, signalé par `BooleanFailed` plutôt que renvoyé silencieusement.
 - Le nommage des arêtes (`EdgeRef`) est défini par paire de faces adjacentes ; le backend
   polyédrique ne l'exploite pas encore.
+- STEP : l'export est polyédrique (faces planes ; pas de cylindres exacts tant qu'il n'y a
+  pas de noyau B-rep) ; pas de PMI AP242. Non lus (signalés) : `SURFACE_OF_REVOLUTION`,
+  `SURFACE_OF_LINEAR_EXTRUSION`, `OFFSET_SURFACE`, B-splines sans nœuds explicites, solides
+  CSG ou maillés (`TESSELLATED_SOLID`), modèles surfaciques. Une B-spline fermée bordée sans
+  arête de couture, ou une boucle passant exactement par un pôle à mi-chemin d'un demi-tour
+  ambigu, peuvent ne pas se refermer (solide signalé « non fermé »).

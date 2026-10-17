@@ -1,0 +1,27 @@
+ISO-10303-21;
+HEADER;
+/* Hand-written fixture for the Gustave project (Apache-2.0): closed torus R=20 r=5,
+   a single face bounded by a vertex loop (whole parameter domain).
+   */
+FILE_DESCRIPTION(('torus fixture'),'2;1');
+FILE_NAME('torus.stp','2026-10-17T00:00:00',('Gustave contributors'),(''),'hand-written','hand-written','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
+ENDSEC;
+DATA;
+#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#14=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#10))REPRESENTATION_CONTEXT('',''));
+#20=ADVANCED_BREP_SHAPE_REPRESENTATION('ring',(#30),#14);
+#21=AXIS2_PLACEMENT_3D('',#22,#23,#24);
+#22=CARTESIAN_POINT('',(0.,0.,0.));
+#23=DIRECTION('',(0.,0.,1.));
+#24=DIRECTION('',(1.,0.,0.));
+#30=MANIFOLD_SOLID_BREP('ring',#31);
+#31=CLOSED_SHELL('',(#40));
+#100=CARTESIAN_POINT('',(25.,0.,0.));
+#101=VERTEX_POINT('',#100);
+#25=TOROIDAL_SURFACE('',#21,20.,5.);
+#40=ADVANCED_FACE('',(#41),#25,.T.);
+#41=FACE_BOUND('',#42,.T.);
+#42=VERTEX_LOOP('',#101);
+ENDSEC;
+END-ISO-10303-21;
