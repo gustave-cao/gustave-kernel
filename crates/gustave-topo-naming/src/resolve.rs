@@ -637,16 +637,14 @@ impl<'a> Resolver<'a> {
             .iter()
             .filter(|v| lins.iter().all(|l| v.id.faces.iter().any(l)))
             .collect();
-        if lineage.len() > 1 {
-            if let Some(p) = r.position {
-                if let Some(b) = lineage
-                    .iter()
-                    .min_by(|a, b| a.position.distance(p).total_cmp(&b.position.distance(p)))
-                    .copied()
-                {
-                    lineage = vec![b];
-                }
-            }
+        if lineage.len() > 1
+            && let Some(p) = r.position
+            && let Some(b) = lineage
+                .iter()
+                .min_by(|a, b| a.position.distance(p).total_cmp(&b.position.distance(p)))
+                .copied()
+        {
+            lineage = vec![b];
         }
         if !lineage.is_empty() {
             return Ok(Resolved {

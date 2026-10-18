@@ -271,15 +271,15 @@ impl<'a> Ctx<'a> {
         }
         let mut len = None;
         let mut ang = None;
-        if let Ok(inst) = self.f.get(ctx) {
-            if let Some(r) = inst.record("GLOBAL_UNIT_ASSIGNED_CONTEXT") {
-                for u in r.params.first().and_then(Param::as_list).unwrap_or(&[]) {
-                    if let Some(id) = u.as_ref_id() {
-                        match self.unit_factor(id, 0) {
-                            Some(("length", f)) if f > 0.0 => len = Some(f),
-                            Some(("angle", f)) if f > 0.0 => ang = Some(f),
-                            _ => {}
-                        }
+        if let Ok(inst) = self.f.get(ctx)
+            && let Some(r) = inst.record("GLOBAL_UNIT_ASSIGNED_CONTEXT")
+        {
+            for u in r.params.first().and_then(Param::as_list).unwrap_or(&[]) {
+                if let Some(id) = u.as_ref_id() {
+                    match self.unit_factor(id, 0) {
+                        Some(("length", f)) if f > 0.0 => len = Some(f),
+                        Some(("angle", f)) if f > 0.0 => ang = Some(f),
+                        _ => {}
                     }
                 }
             }
@@ -736,12 +736,11 @@ impl SolidBuilder<'_, '_> {
                     let skip = usize::from(!out.is_empty());
                     out.extend(seq.skip(skip));
                 }
-                if out.len() > 1 {
-                    if let (Some(a), Some(b)) = (out.first(), out.last()) {
-                        if (*a - *b).length() <= self.tol {
-                            out.pop();
-                        }
-                    }
+                if out.len() > 1
+                    && let (Some(a), Some(b)) = (out.first(), out.last())
+                    && (*a - *b).length() <= self.tol
+                {
+                    out.pop();
                 }
                 Ok(out)
             }
@@ -1008,10 +1007,10 @@ pub fn import(file: &StepFile, opts: &ImportOptions) -> StepResult<ImportReport>
                     }
                 } else if n == "NEXT_ASSEMBLY_USAGE_OCCURRENCE" {
                     nauo += 1;
-                } else if n == "STYLED_ITEM" || n == "OVER_RIDING_STYLED_ITEM" {
-                    if let Some(item) = r.params.get(2).and_then(Param::as_ref_id) {
-                        styled.push((id, item));
-                    }
+                } else if (n == "STYLED_ITEM" || n == "OVER_RIDING_STYLED_ITEM")
+                    && let Some(item) = r.params.get(2).and_then(Param::as_ref_id)
+                {
+                    styled.push((id, item));
                 }
             }
             Instance::Complex(recs) => {
@@ -1234,10 +1233,10 @@ pub fn import(file: &StepFile, opts: &ImportOptions) -> StepResult<ImportReport>
     }
     let mut colours: HashMap<u64, [f64; 3]> = HashMap::new();
     for &(si, item) in &styled {
-        if let Ok(inst) = file.get(si) {
-            if let Some(c) = inst.params().get(1).and_then(|p| find_colour(&ctx, p, 0)) {
-                colours.entry(item).or_insert(c);
-            }
+        if let Ok(inst) = file.get(si)
+            && let Some(c) = inst.params().get(1).and_then(|p| find_colour(&ctx, p, 0))
+        {
+            colours.entry(item).or_insert(c);
         }
     }
 

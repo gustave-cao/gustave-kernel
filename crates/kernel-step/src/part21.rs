@@ -1085,11 +1085,11 @@ impl<'a> Parser<'a> {
             )));
         }
         let mut out = Vec::new();
-        if let Some(t) = self.peek()? {
-            if t.kind == TokKind::RParen {
-                self.next()?;
-                return Ok(out);
-            }
+        if let Some(t) = self.peek()?
+            && t.kind == TokKind::RParen
+        {
+            self.next()?;
+            return Ok(out);
         }
         loop {
             out.push(self.param(depth)?);
@@ -1259,11 +1259,11 @@ impl StepFile {
                         seen_header = true;
                     }
                     "DATA" => {
-                        if let Some(t) = p.peek()? {
-                            if t.kind == TokKind::LParen {
-                                p.next()?;
-                                let _ = p.params_after_open(0)?;
-                            }
+                        if let Some(t) = p.peek()?
+                            && t.kind == TokKind::LParen
+                        {
+                            p.next()?;
+                            let _ = p.params_after_open(0)?;
                         }
                         p.expect(TokKind::Semi, "`;` after DATA")?;
                         loop {
@@ -1345,10 +1345,10 @@ impl StepFile {
                         }
                     }
                     "END-ISO-10303-21" => {
-                        if let Some(t) = p.peek()? {
-                            if t.kind == TokKind::Semi {
-                                p.next()?;
-                            }
+                        if let Some(t) = p.peek()?
+                            && t.kind == TokKind::Semi
+                        {
+                            p.next()?;
                         }
                         seen_end = true;
                         break;

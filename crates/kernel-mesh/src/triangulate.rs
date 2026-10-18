@@ -181,8 +181,8 @@ fn bridge_hole(pts: &[Point2], poly: Vec<u32>, hole: &[u32]) -> Option<Vec<u32>>
     // interior wedge contains m.
     let target = poly[pos];
     let occurrences: Vec<usize> = (0..n).filter(|&k| poly[k] == target).collect();
-    if occurrences.len() > 1 {
-        if let Some(&k) = occurrences.iter().find(|&&k| {
+    if occurrences.len() > 1
+        && let Some(&k) = occurrences.iter().find(|&&k| {
             let v = p(poly[k]);
             let pr = p(poly[(k + n - 1) % n]);
             let nx = p(poly[(k + 1) % n]);
@@ -191,9 +191,9 @@ fn bridge_hole(pts: &[Point2], poly: Vec<u32>, hole: &[u32]) -> Option<Vec<u32>>
             } else {
                 orient(v, nx, m) >= 0 || orient(pr, v, m) >= 0
             }
-        }) {
-            pos = k;
-        }
+        })
+    {
+        pos = k;
     }
     // Splice: ..., P, M, hole..., M, P, ...
     let mut out = Vec::with_capacity(n + hole.len() + 2);

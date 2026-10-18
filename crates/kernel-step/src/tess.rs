@@ -187,10 +187,10 @@ fn loop_uv(surf: &Surface, pts: &[Point3], pole_tol: f64, left: bool) -> UvLoop 
                 });
                 prev = Some(uv);
             }
-            if !pending.is_empty() {
-                if let (Some(r), Some(first)) = (prev, out.first().map(|q| q.uv)) {
-                    emit_poles(&mut out, &mut pending, r.0, r.1, first[0]);
-                }
+            if !pending.is_empty()
+                && let (Some(r), Some(first)) = (prev, out.first().map(|q| q.uv))
+            {
+                emit_poles(&mut out, &mut pending, r.0, r.1, first[0]);
             }
         }
     }
@@ -592,12 +592,12 @@ impl Work<'_> {
             if guard > 10_000 {
                 break;
             }
-            if self.should_flip(x, y) {
-                if let Some((c, d)) = self.flip(x, y) {
-                    let other = if c == m { d } else { c };
-                    stack.push((x, other));
-                    stack.push((other, y));
-                }
+            if self.should_flip(x, y)
+                && let Some((c, d)) = self.flip(x, y)
+            {
+                let other = if c == m { d } else { c };
+                stack.push((x, other));
+                stack.push((other, y));
             }
         }
     }

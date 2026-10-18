@@ -131,19 +131,19 @@ fn check<T: fmt::Display>(
             "{what}: expected {want}, got {describe}"
         )));
     }
-    if let (Some(n), Ok(r)) = (count, &got) {
-        if r.ids.len() != n {
-            return Err(CaseError::Fail(format!(
-                "{what}: expected {n} entities, got {describe}"
-            )));
-        }
+    if let (Some(n), Ok(r)) = (count, &got)
+        && r.ids.len() != n
+    {
+        return Err(CaseError::Fail(format!(
+            "{what}: expected {n} entities, got {describe}"
+        )));
     }
-    if let (Expect::Repair, Err(e)) = (want, &got) {
-        if e.candidates.is_empty() {
-            return Err(CaseError::Fail(format!(
-                "{what}: no repair candidate offered"
-            )));
-        }
+    if let (Expect::Repair, Err(e)) = (want, &got)
+        && e.candidates.is_empty()
+    {
+        return Err(CaseError::Fail(format!(
+            "{what}: no repair candidate offered"
+        )));
     }
     Ok(())
 }

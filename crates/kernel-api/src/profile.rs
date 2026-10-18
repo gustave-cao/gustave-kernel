@@ -206,11 +206,11 @@ impl ProfileLoop {
             // Drop the last point: it is the start of the next segment.
             let keep = pts.len().saturating_sub(1).max(1);
             for p in pts.into_iter().take(keep) {
-                if let Some(&last) = points.last() {
-                    if p.distance(last) <= 1e-12 {
-                        // Zero-length edge: the previous edge now ends here.
-                        continue;
-                    }
+                if let Some(&last) = points.last()
+                    && p.distance(last) <= 1e-12
+                {
+                    // Zero-length edge: the previous edge now ends here.
+                    continue;
                 }
                 points.push(p);
                 edge_segment.push(si);
@@ -390,7 +390,7 @@ impl Profile {
         }
         let mut profiles = Vec::new();
         for &i in &order {
-            if depth[i] % 2 != 0 {
+            if !depth[i].is_multiple_of(2) {
                 continue;
             }
             let holes: Vec<ProfileLoop> = order

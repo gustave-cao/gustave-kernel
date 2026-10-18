@@ -666,14 +666,14 @@ fn mesh_polys(m: &Mesh, src_offset: u32, group_offset: &mut u32, eps: f64) -> Ve
             let (a, b) = (t[k], t[(k + 1) % 3]);
             if let Some(&j) = edges.get(&(b, a)) {
                 let (ji, ii) = (j as usize, i);
-                if m.face_ids[ji] == m.face_ids[ii] {
-                    if let (Some(p), Some(q)) = (planes[ii], planes[ji]) {
-                        if (p.n - q.n).length() <= 1e-9 && (p.w - q.w).abs() <= eps {
-                            let (ra, rb) = (find(&mut parent, i as u32), find(&mut parent, j));
-                            if ra != rb {
-                                parent[ra as usize] = rb;
-                            }
-                        }
+                if m.face_ids[ji] == m.face_ids[ii]
+                    && let (Some(p), Some(q)) = (planes[ii], planes[ji])
+                    && (p.n - q.n).length() <= 1e-9
+                    && (p.w - q.w).abs() <= eps
+                {
+                    let (ra, rb) = (find(&mut parent, i as u32), find(&mut parent, j));
+                    if ra != rb {
+                        parent[ra as usize] = rb;
                     }
                 }
             }

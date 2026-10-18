@@ -259,12 +259,12 @@ pub(crate) fn blend(
                     "chamfer distance must be positive".into(),
                 ));
             }
-            if let Some(a) = angle {
-                if !(a.is_finite() && a > 0.0 && a < std::f64::consts::PI) {
-                    return Err(KernelError::InvalidParameter(
-                        "chamfer angle must be between 0 and 180 degrees (exclusive)".into(),
-                    ));
-                }
+            if let Some(a) = angle
+                && !(a.is_finite() && a > 0.0 && a < std::f64::consts::PI)
+            {
+                return Err(KernelError::InvalidParameter(
+                    "chamfer angle must be between 0 and 180 degrees (exclusive)".into(),
+                ));
             }
         }
         BlendShape::Fillet { radius, chordal } => {
