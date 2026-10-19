@@ -44,3 +44,12 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 [advisories]
 yanked = "warn"
+# Paquets « non maintenus » (pas des failles) tirés par accesskit_unix (lecteurs d'écran
+# sous Linux, via eframe/egui-winit) : fusionnés dans zbus 6, qu'accesskit n'utilise pas
+# encore. Aucune mise à jour possible aujourd'hui ; désactiver accesskit dégraderait
+# l'accessibilité. À retirer dès qu'egui/accesskit passe à zbus 6.
+ignore = [
+    { id = "RUSTSEC-2026-0370", reason = "non maintenu, via accesskit_unix ; attendre zbus 6 côté accesskit" },
+    { id = "RUSTSEC-2026-0371", reason = "non maintenu, via accesskit_unix ; attendre zbus 6 côté accesskit" },
+    { id = "RUSTSEC-2026-0372", reason = "non maintenu, via accesskit_unix ; attendre zbus 6 côté accesskit" },
+]
