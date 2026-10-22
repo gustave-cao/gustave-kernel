@@ -32,8 +32,8 @@ pub use mesh::{EdgeStats, Mesh, RenderBuffers, weld_map};
 pub use naming::{
     EdgeDescriptor, EdgeId, EdgeRef, EdgeReference, EntityId, FaceDescriptor, FaceRef,
     FaceReference, FaceRole, MatchTolerance, NeedsRepair, ParseIdError, RepairCandidate,
-    Resolution, ResolutionStep, ResolveOptions, Resolved, Resolver, TopoHistory, TopoId,
-    VertexDescriptor, VertexId, VertexReference, resolve,
+    Resolution, ResolutionStep, ResolveOptions, Resolved, Resolver, ThreadPart, TopoHistory,
+    TopoId, VertexDescriptor, VertexId, VertexReference, resolve,
 };
 pub use profile::{
     LoopDetection, LoopPolygon, Profile, ProfileLoop, ProfileSegment, detect_loops, orient_chain,

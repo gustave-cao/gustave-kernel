@@ -74,6 +74,45 @@ pub enum FaceRole {
         /// Name of the face it was offset from.
         original: Box<TopoId>,
     },
+    /// Face of a modelled (helical) thread.
+    Thread {
+        /// Which part of the thread profile.
+        part: ThreadPart,
+    },
+}
+
+/// Part of a thread profile naming a face of a modelled thread (`Thread1/flank[+]`…).
+///
+/// Conception (français) : `flank[+]` est le flanc tourné vers la fin du filetage
+/// (côté axial positif du profil de l'outil), `flank[-]` celui tourné vers son début ;
+/// `crest` et `root` sont le sommet et le fond du filet, `runout` le filet incomplet
+/// (cône d'évanouissement) et les extrémités du filet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadPart {
+    /// Flank facing the end of the thread.
+    FlankPlus,
+    /// Flank facing the start of the thread.
+    FlankMinus,
+    /// Crest.
+    Crest,
+    /// Root.
+    Root,
+    /// Incomplete thread (vanishing cone) and thread ends.
+    Runout,
+}
+
+impl ThreadPart {
+    /// Text form used in face names.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThreadPart::FlankPlus => "flank[+]",
+            ThreadPart::FlankMinus => "flank[-]",
+            ThreadPart::Crest => "crest",
+            ThreadPart::Root => "root",
+            ThreadPart::Runout => "runout",
+        }
+    }
 }
 
 /// A persistent face name: the creating feature plus the face's role in it.
@@ -169,6 +208,7 @@ impl fmt::Display for TopoId {
             FaceRole::Corner { vertex } => write!(f, "corner[{vertex}]"),
             FaceRole::Instance { index, original } => write!(f, "i{index}({original})"),
             FaceRole::Offset { original } => write!(f, "offset({original})"),
+            FaceRole::Thread { part } => f.write_str(part.as_str()),
         }
     }
 }

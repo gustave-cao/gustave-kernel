@@ -8,13 +8,14 @@
 //!         | "imported[" n "]" | "in" n "(" face ")"
 //!         | "fillet[" edge "]" | "chamfer[" edge "]" | "corner[" vertex "]"
 //!         | "i" n "(" face ")" | "offset(" face ")"
+//!         | "flank[+]" | "flank[-]" | "crest" | "root" | "runout"
 //! edge   := face "&" face [ "#" n ]
 //! vertex := face ("&" face)+ [ "#" n ]
 //! ```
 //!
 //! A feature name is any non-empty text without `/`, `&`, `#`, brackets or parentheses.
 
-use crate::id::{EdgeId, FaceRole, TopoId, VertexId};
+use crate::id::{EdgeId, FaceRole, ThreadPart, TopoId, VertexId};
 use std::str::FromStr;
 use thiserror::Error;
 
@@ -154,6 +155,18 @@ impl<'a> Parser<'a> {
             FaceRole::Offset {
                 original: Box::new(original),
             }
+        } else if let Some(part) = [
+            ThreadPart::FlankPlus,
+            ThreadPart::FlankMinus,
+            ThreadPart::Crest,
+            ThreadPart::Root,
+            ThreadPart::Runout,
+        ]
+        .into_iter()
+        .find(|p| self.rest().starts_with(p.as_str()))
+        {
+            self.pos += part.as_str().len();
+            FaceRole::Thread { part }
         } else if self.rest().starts_with("in") {
             self.pos += 2;
             let input = self.number()?;
@@ -355,6 +368,28 @@ mod tests {
                     index: 3,
                     original: Box::new(side("Extrude1", 2, 5)),
                 },
+            ),
+            TopoId::new(
+                "Thread1",
+                FaceRole::Thread {
+                    part: ThreadPart::FlankPlus,
+                },
+            ),
+            TopoId::new(
+                "Thread1",
+                FaceRole::Thread {
+                    part: ThreadPart::FlankMinus,
+                },
+            ),
+            TopoId::from_input(
+                "Cut5",
+                1,
+                TopoId::new(
+                    "Thread1",
+                    FaceRole::Thread {
+                        part: ThreadPart::Runout,
+                    },
+                ),
             ),
             TopoId::from_input(
                 "Cut4",

@@ -23,7 +23,7 @@ pub mod parse;
 mod resolve;
 
 pub use history::{EdgeDescriptor, FaceDescriptor, TopoHistory, VertexDescriptor};
-pub use id::{EdgeId, EdgeRef, EntityId, FaceRole, TopoId, VertexId};
+pub use id::{EdgeId, EdgeRef, EntityId, FaceRole, ThreadPart, TopoId, VertexId};
 pub use parse::ParseIdError;
 pub use resolve::{
     EdgeReference, FaceRef, FaceReference, MatchTolerance, NeedsRepair, RepairCandidate,

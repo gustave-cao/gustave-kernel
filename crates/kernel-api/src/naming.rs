@@ -9,6 +9,6 @@
 pub use gustave_topo_naming::{
     EdgeDescriptor, EdgeId, EdgeRef, EdgeReference, EntityId, FaceDescriptor, FaceRef,
     FaceReference, FaceRole, MatchTolerance, NeedsRepair, ParseIdError, RepairCandidate,
-    Resolution, ResolutionStep, ResolveOptions, Resolved, Resolver, TopoHistory, TopoId,
-    VertexDescriptor, VertexId, VertexReference, resolve,
+    Resolution, ResolutionStep, ResolveOptions, Resolved, Resolver, ThreadPart, TopoHistory,
+    TopoId, VertexDescriptor, VertexId, VertexReference, resolve,
 };

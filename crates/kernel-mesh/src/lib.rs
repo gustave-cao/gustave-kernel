@@ -21,9 +21,14 @@ mod csg;
 mod mass;
 mod shell;
 mod sweep;
+mod thread;
 mod triangulate;
 
 pub use mass::mass_properties;
+pub use thread::{
+    ChamferRing, HelicalSweep, ProfilePoint, axial_section, chamfer_ring, helical_sweep,
+    point_in_solid, segments_per_turn,
+};
 pub use triangulate::{TriangulationError, triangulate, triangulate_with_tolerance};
 
 use kernel_api::gustave_math::{BBox3, Transform3};

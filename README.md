@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" width="88" align="right" alt="Logo Gustave">
+
 # gustave-kernel
 
 Interface du noyau géométrique de la suite Gustave, premier backend Rust (polyédrique)
@@ -15,7 +17,7 @@ et suite de conformance. Spécification : `docs/01-ARCHITECTURE.md` §2–§3 et
 |---|---|
 | `gustave-topo-naming` | Nommage topologique persistant, indépendant du backend : `TopoId` (faces), `EdgeId` (arêtes), `VertexId` (sommets), forme texte aller-retour (`Display` / `FromStr`), `TopoHistory`, descripteurs géométriques, résolution en 4 étapes (`Resolver` : nom exact → lignée → géométrie → `NeedsRepair` avec candidats). |
 | `kernel-api` | Trait `Kernel` indépendant du backend (dont `edges`, `vertices`, `chamfer_edges`, `fillet_edges`), `Profile` (régions planes validées), réexport du nommage (`gustave-topo-naming`), topologie nommée d'un maillage (`Mesh::topology` : arêtes et sommets nommés), `Mesh`, formats d'échange (STL binaire/ASCII, OBJ, glTF binaire `.glb`, 3MF ; lecture STL). |
-| `kernel-mesh` | Backend polyédrique : solides = maillages triangulés fermés. Extrusion, révolution, booléens BSP, chanfreins (exacts) et congés (facettés), transformations, propriétés de masse exactes pour le maillage. |
+| `kernel-mesh` | Backend polyédrique : solides = maillages triangulés fermés. Extrusion, révolution, booléens BSP, chanfreins (exacts) et congés (facettés), balayage hélicoïdal de filetage, transformations, propriétés de masse exactes pour le maillage. |
 | `kernel-conformance` | Cas de conformance génériques (`run_all(&impl Kernel)`) : volumes analytiques, booléens, chanfreins / congés, nommage persistant, **corpus de régression du nommage** (`corpus`), exports relisibles, erreurs typées. |
 | `kernel-step` | STEP (ISO 10303-21, schémas AP214 / AP242) : analyseur/écrivain du format d'échange, export des solides polyédriques en B-rep à faces planes, import des B-rep (plans, cylindres, cônes, sphères, tores, B-splines) en maillages fermés, unités, structure produit, assemblages. |
 
@@ -52,10 +54,11 @@ Chaque face reçoit un `TopoId { feature, role }` dérivé de son **origine** :
 `Imported { index }`, `Fillet { edge }` / `Chamfer { edge }` (face créée à la place d'une
 arête), `Corner { vertex }` (coin sphérique d'un congé), `Instance { index, original }`
 (copie `k` d'une répétition ou d'un miroir), `Offset { original }` (paroi intérieure
-d'une coque, parallèle à la face d'origine). Forme texte :
+d'une coque, parallèle à la face d'origine), `Thread { part }` (faces d'un filetage
+modélisé : `flank[+]`, `flank[-]`, `crest`, `root`, `runout`). Forme texte :
 `Extrude1/side[2:5]`, `Extrude1/end`, `Cut1/in0(Extrude1/side[2:5])`,
 `Fillet1/fillet[Extrude1/end & Extrude1/side[2:5]]`, `Pattern1/i3(Extrude2/end)`,
-`Shell1/offset(Extrude1/start)`, relue par `FromStr` (grammaire
+`Shell1/offset(Extrude1/start)`, `Thread1/flank[+]`, relue par `FromStr` (grammaire
 documentée dans `parse`, récursion bornée, jamais de panique — test de propriétés).
 
 Une **arête** (`EdgeId`) est nommée par ses deux faces triées, `A & B`, plus un rang
@@ -133,6 +136,25 @@ borné par `aire × tolérance` (valeur exposée par `Kernel::approximation_tole
   Les faces modifiées gardent leur nom ; nouvelles faces `<fonction>/fillet[<arête>]`,
   `<fonction>/chamfer[<arête>]`, `<fonction>/corner[<sommet>]`. Erreurs typées : taille
   trop grande pour une face (vérifiée), tube qui se replierait, faces à moins de 18°.
+- **Balayage hélicoïdal** (`helical_sweep`) : outil de filetage. Un profil fermé
+  `(dz, dr)`, chaque arête portant sa partie (`ThreadPart`), est balayé le long d'une
+  hélice cylindrique ou conique (`taper` = dr/dz). Options :
+  - plusieurs filets (`starts`, une spire par filet, avance = pas × filets) ;
+  - pas à gauche ;
+  - sortie de filet : le profil est décalé radialement hors de la matière sur la fin ;
+  - nombre de segments par tour tiré de la tolérance cordale, avec un minimum
+    (`segments_per_turn`).
+
+  Les extrémités sont fermées par le profil triangulé. Le maillage est fermé, orienté et
+  **déterministe** (mêmes entrées, mêmes bits). Un profil plus large que le pas est
+  refusé (les spires se toucheraient). Le filetage est ensuite soustrait au corps par le
+  booléen.
+
+  Utilitaires :
+  - `chamfer_ring` : chanfrein d'entrée, extérieur ou intérieur ;
+  - `axial_section` : section par un demi-plan contenant l'axe, utilisée pour mesurer
+    flancs, pas et diamètres ;
+  - `point_in_solid` : classement d'un point par parité.
 - **Propriétés de masse** exactes pour le maillage : tétraèdres signés depuis le centre de
   la boîte englobante, moments d'ordre 2 par la formule des moments barycentriques,
   tenseur d'inertie ramené au centre de gravité.
@@ -225,6 +247,7 @@ cd crates/kernel-step/fuzz && cargo +nightly fuzz run read           # fuzzing d
 | Congé des 12 arêtes d'une boîte 20 × 30 × 40, r = 4 (profil de test, `opt-level = 1`) | ≈ 24 ms (1 450 triangles) |
 | Chanfrein des 12 arêtes de la même boîte (profil de test) | ≈ 3 ms |
 | Congé du bord d'un cylindre R = 10, r = 2 (chaîne fermée de facettes, profil de test) | ≈ 22 ms |
+| Filetage modélisé M10 × 1,5 sur 12 mm d'un cylindre (balayage + booléen, profil de test) | ≈ 80 ms (6 600 triangles) |
 
 ## Limites connues
 - Géométrie approchée (facettes) ; pas de B-rep exact. Coque : épaisseur uniforme
@@ -243,6 +266,10 @@ cd crates/kernel-step/fuzz && cargo +nightly fuzz run read           # fuzzing d
   ne peut pas être honorée sans la géométrie exacte.
 - Les configurations en contact par une arête ou un sommet seulement donnent un résultat
   non 2-variété, signalé par `BooleanFailed` plutôt que renvoyé silencieusement.
+- Balayage hélicoïdal : facettes planes, à la tolérance cordale près. Le booléen BSP
+  (epsilon fixe) peut échouer (`BooleanFailed`) quand une arête de l'outil frôle les
+  facettes de la face filetée. L'appelant (Poncelet) écarte les sommets du profil de la
+  face et réessaie avec d'autres phases de départ de l'hélice ; un échec reste possible.
 - Le rang `#k` d'un morceau d'arête est topologique dans les cas courants, positionnel
   pour des boucles fermées identiques ; une référence à un morceau précis passe alors par la
   signature géométrique.
