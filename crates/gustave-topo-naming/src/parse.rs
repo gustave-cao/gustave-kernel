@@ -7,6 +7,7 @@
 //! role   := "start" | "end" | "side[" n ":" n "]" | "rev[" n ":" n "]"
 //!         | "imported[" n "]" | "in" n "(" face ")"
 //!         | "fillet[" edge "]" | "chamfer[" edge "]" | "corner[" vertex "]"
+//!         | "i" n "(" face ")" | "offset(" face ")"
 //! edge   := face "&" face [ "#" n ]
 //! vertex := face ("&" face)+ [ "#" n ]
 //! ```
@@ -146,7 +147,15 @@ impl<'a> Parser<'a> {
             FaceRole::Corner {
                 vertex: Box::new(vertex),
             }
-        } else if self.eat("in") {
+        } else if self.eat("offset(") {
+            let original = self.face()?;
+            self.ws();
+            self.expect(")")?;
+            FaceRole::Offset {
+                original: Box::new(original),
+            }
+        } else if self.rest().starts_with("in") {
+            self.pos += 2;
             let input = self.number()?;
             self.expect("(")?;
             let original = self.face()?;
@@ -154,6 +163,16 @@ impl<'a> Parser<'a> {
             self.expect(")")?;
             FaceRole::FromInput {
                 input,
+                original: Box::new(original),
+            }
+        } else if self.eat("i") {
+            let index = self.number()?;
+            self.expect("(")?;
+            let original = self.face()?;
+            self.ws();
+            self.expect(")")?;
+            FaceRole::Instance {
+                index,
                 original: Box::new(original),
             }
         } else {
@@ -330,6 +349,23 @@ mod tests {
                     },
                 ),
             ),
+            TopoId::new(
+                "Pattern1",
+                FaceRole::Instance {
+                    index: 3,
+                    original: Box::new(side("Extrude1", 2, 5)),
+                },
+            ),
+            TopoId::from_input(
+                "Cut4",
+                0,
+                TopoId::new(
+                    "Shell1",
+                    FaceRole::Offset {
+                        original: Box::new(TopoId::new("E", FaceRole::EndCap)),
+                    },
+                ),
+            ),
         ];
         for f in faces {
             let text = f.to_string();
@@ -357,6 +393,9 @@ mod tests {
             "E/start junk",
             "E/fillet[E/start]",
             "E/side[1:99999999999]",
+            "E/i(E/start)",
+            "E/i2E/start",
+            "E/offset(E/start",
         ] {
             assert!(bad.parse::<TopoId>().is_err(), "{bad}");
         }

@@ -12,12 +12,14 @@
 //! approximated by facets within the chordal tolerance) are built on the straight
 //! edges between planar faces — every edge of a polyhedral solid — as tools combined by
 //! booleans, with mitred chains and spherical corners where three filleted edges meet
-//! (see the `blend` module). Shells and drafted extrusions answer
-//! [`KernelError::Unsupported`].
+//! (see the `blend` module). Extrusions may have a draft (taper) angle. Shells offset
+//! every planar facet inwards (see the `shell` module); a vertex where more than three
+//! planes meet without a common offset point answers [`KernelError::Unsupported`].
 
 mod blend;
 mod csg;
 mod mass;
+mod shell;
 mod sweep;
 mod triangulate;
 
@@ -26,11 +28,12 @@ pub use triangulate::{TriangulationError, triangulate, triangulate_with_toleranc
 
 use kernel_api::gustave_math::{BBox3, Transform3};
 use kernel_api::{
-    BooleanKind, ChamferParams, EdgeDescriptor, EdgeId, EdgeRef, ExtrudeParams, FaceDescriptor,
-    FilletParams, KResult, Kernel, KernelError, MassProperties, Mesh, Op, Profile, RevolveParams,
-    TessellationTolerance, TopoHistory, TopoId, ValidityReport, VertexDescriptor,
+    BooleanKind, ChamferParams, EdgeDescriptor, EdgeId, EdgeRef, EdgeStats, ExtrudeParams,
+    FaceDescriptor, FilletParams, KResult, Kernel, KernelError, MassProperties, Mesh, MeshTopology,
+    Op, Profile, RevolveParams, TessellationTolerance, TopoHistory, TopoId, ValidityReport,
+    VertexDescriptor,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Name reported by this backend.
 pub const BACKEND_NAME: &str = "mesh";
@@ -57,10 +60,22 @@ impl Default for MeshKernelOptions {
     }
 }
 
-/// A closed triangle mesh solid (cheap to clone: the mesh is shared).
+/// A closed triangle mesh solid (cheap to clone: the mesh and the derived data are
+/// shared).
+///
+/// La topologie nommée (arêtes et sommets) et les statistiques d'arêtes sont calculées
+/// au plus une fois par solide (`OnceLock`), puis partagées par tous ses clones : elles
+/// ne dépendent que du maillage, le résultat est donc identique bit à bit.
 #[derive(Debug, Clone)]
 pub struct MeshSolid {
     mesh: Arc<Mesh>,
+    derived: Arc<Derived>,
+}
+
+#[derive(Debug, Default)]
+struct Derived {
+    topology: OnceLock<MeshTopology>,
+    stats: OnceLock<EdgeStats>,
 }
 
 impl MeshSolid {
@@ -79,20 +94,39 @@ impl MeshSolid {
                 "mesh is inside out or has no volume".into(),
             ));
         }
+        let derived = Derived::default();
+        let _ = derived.stats.set(s);
         Ok(Self {
             mesh: Arc::new(mesh),
+            derived: Arc::new(derived),
         })
     }
 
     fn new_unchecked(mesh: Mesh) -> Self {
         Self {
             mesh: Arc::new(mesh),
+            derived: Arc::default(),
         }
     }
 
     /// The underlying mesh.
     pub fn mesh(&self) -> &Mesh {
         &self.mesh
+    }
+
+    /// The underlying mesh, shared (no copy).
+    pub fn shared_mesh(&self) -> Arc<Mesh> {
+        Arc::clone(&self.mesh)
+    }
+
+    /// Named edges and vertices of the solid ([`Mesh::topology`]), computed once.
+    pub fn topology(&self) -> &MeshTopology {
+        self.derived.topology.get_or_init(|| self.mesh.topology())
+    }
+
+    /// Edge-use statistics of the mesh ([`Mesh::edge_stats`]), computed once.
+    pub fn edge_stats(&self) -> EdgeStats {
+        *self.derived.stats.get_or_init(|| self.mesh.edge_stats())
     }
 }
 
@@ -127,10 +161,6 @@ impl MeshKernel {
         &self.options
     }
 
-    fn unsupported<T>(&self, what: &str) -> KResult<T> {
-        Err(KernelError::unsupported(BACKEND_NAME, what))
-    }
-
     fn csg_tolerances(&self) -> csg::CsgTolerances {
         csg::CsgTolerances {
             plane_eps: self.options.plane_epsilon,
@@ -145,8 +175,14 @@ impl MeshKernel {
         how: blend::BlendShape,
         feature: &str,
     ) -> KResult<Op<MeshSolid>> {
-        let (mesh, history) =
-            blend::blend(shape.mesh(), edges, how, feature, self.csg_tolerances())?;
+        let (mesh, history) = blend::blend(
+            shape.mesh(),
+            shape.topology(),
+            edges,
+            how,
+            feature,
+            self.csg_tolerances(),
+        )?;
         Ok(Op {
             shape: MeshSolid::new_unchecked(mesh),
             history,
@@ -281,32 +317,42 @@ impl Kernel for MeshKernel {
     }
 
     fn edges(&self, shape: &MeshSolid) -> KResult<Vec<EdgeDescriptor>> {
-        Ok(shape.mesh().topology().edge_descriptors())
+        Ok(shape.topology().edge_descriptors())
     }
 
     fn vertices(&self, shape: &MeshSolid) -> KResult<Vec<VertexDescriptor>> {
-        Ok(shape.mesh().topology().vertex_descriptors())
+        Ok(shape.topology().vertex_descriptors())
     }
 
     fn shell(
         &self,
-        _shape: &MeshSolid,
-        _open_faces: &[TopoId],
-        _thickness: f64,
-        _feature: &str,
+        shape: &MeshSolid,
+        open_faces: &[TopoId],
+        thickness: f64,
+        feature: &str,
     ) -> KResult<Op<MeshSolid>> {
-        self.unsupported("shell")
+        let (mesh, history) = shell::shell(
+            shape.mesh(),
+            open_faces,
+            thickness,
+            feature,
+            self.csg_tolerances(),
+        )?;
+        Ok(Op {
+            shape: MeshSolid::new_unchecked(mesh),
+            history,
+        })
     }
 
-    fn tessellate(&self, shape: &MeshSolid, tol: &TessellationTolerance) -> KResult<Mesh> {
+    fn tessellate(&self, shape: &MeshSolid, tol: &TessellationTolerance) -> KResult<Arc<Mesh>> {
         if !(tol.chordal.is_finite() && tol.chordal > 0.0) {
             return Err(KernelError::InvalidParameter(
                 "chordal tolerance must be positive".into(),
             ));
         }
         // The shape already is a mesh at the kernel's chordal tolerance; a finer request
-        // cannot be honoured without the exact geometry.
-        Ok(shape.mesh().clone())
+        // cannot be honoured without the exact geometry. The mesh is shared, not copied.
+        Ok(shape.shared_mesh())
     }
 
     fn mass_properties(&self, shape: &MeshSolid, density: f64) -> KResult<MassProperties> {
@@ -319,7 +365,7 @@ impl Kernel for MeshKernel {
 
     fn check(&self, shape: &MeshSolid) -> ValidityReport {
         let m = shape.mesh();
-        let s = m.edge_stats();
+        let s = shape.edge_stats();
         let mut issues = Vec::new();
         if s.boundary > 0 {
             issues.push(format!("{} boundary edges", s.boundary));

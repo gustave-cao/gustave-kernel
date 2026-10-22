@@ -81,17 +81,20 @@ pub(crate) fn extrude(
     chord: f64,
 ) -> KResult<(Mesh, TopoHistory)> {
     check_feature(&params.feature)?;
+    let mut draft = 0.0;
     if let Some(a) = params.draft_angle {
         if !a.is_finite() {
             return Err(KernelError::InvalidParameter(
                 "draft angle is not finite".into(),
             ));
         }
-        if a.abs() > 1e-12 {
-            return Err(KernelError::unsupported(
-                crate::BACKEND_NAME,
-                "extrusion with a draft angle",
+        if a.abs() >= 89.0_f64.to_radians() {
+            return Err(KernelError::InvalidParameter(
+                "draft angle must be between -89 and 89 degrees".into(),
             ));
+        }
+        if a.abs() > 1e-12 {
+            draft = a;
         }
     }
     let d = params.distance;
@@ -128,6 +131,9 @@ pub(crate) fn extrude(
         (0.0, d)
     };
     let flat = flatten(profile, chord)?;
+    if draft != 0.0 {
+        return extrude_drafted(profile, params, &flat, dir, along, d0, d1, draft);
+    }
     let cap = cap_triangles(&flat)?;
     let n = flat.pts.len() as u32;
     let mut positions = Vec::with_capacity(2 * n as usize);
@@ -166,6 +172,183 @@ pub(crate) fn extrude(
             triangles.push([a, b + n, a + n]);
             face_ids.push(f);
             face_ids.push(f);
+        }
+    }
+    let mut mesh = Mesh::new(positions, triangles, face_ids, faces.table.clone())?;
+    if (d1 - d0) * along < 0.0 {
+        mesh.flip();
+    }
+    let history = TopoHistory {
+        generated: faces.table,
+        ..TopoHistory::default()
+    };
+    Ok((mesh, history))
+}
+
+/// Inward offset (towards the material) of every loop of a flattened profile by
+/// `delta` (negative = outward). The edges stay parallel to the original ones (mitred
+/// corners); fails when an edge would vanish or turn over, or when loops would cross.
+fn offset_loops(flat: &Flat, delta: f64) -> KResult<Vec<Point2>> {
+    let mut out = flat.pts.clone();
+    if delta == 0.0 {
+        return Ok(out);
+    }
+    let too_large = || {
+        KernelError::InvalidParameter(
+            "the draft angle is too large for this profile and distance (a side of the \
+             section would vanish)"
+                .into(),
+        )
+    };
+    for (li, &(off, len)) in flat.loops.iter().enumerate() {
+        let pts = &flat.pts[off..off + len];
+        let area = polygon_signed(pts);
+        // Material on the left of the edges for a CCW outer loop / CW hole.
+        let side = if (li == 0) == (area > 0.0) { 1.0 } else { -1.0 };
+        let normal = |i: usize| -> Option<Vec2> {
+            let a = pts[i];
+            let b = pts[(i + 1) % len];
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l = (dx * dx + dy * dy).sqrt();
+            (l > 1e-15).then(|| Vec2 {
+                x: -dy / l * side,
+                y: dx / l * side,
+            })
+        };
+        for i in 0..len {
+            let n1 = normal((i + len - 1) % len).ok_or_else(too_large)?;
+            let n2 = normal(i).ok_or_else(too_large)?;
+            let c = 1.0 + n1.x * n2.x + n1.y * n2.y;
+            if c < 1e-6 {
+                return Err(too_large());
+            }
+            let p = pts[i];
+            out[off + i] = Point2::new(
+                p.x + delta * (n1.x + n2.x) / c,
+                p.y + delta * (n1.y + n2.y) / c,
+            );
+        }
+        // Every edge keeps its direction (no edge vanished or turned over).
+        for i in 0..len {
+            let (a, b) = (pts[i], pts[(i + 1) % len]);
+            let (p, q) = (out[off + i], out[off + (i + 1) % len]);
+            if (b.x - a.x) * (q.x - p.x) + (b.y - a.y) * (q.y - p.y) <= 0.0 {
+                return Err(too_large());
+            }
+        }
+    }
+    // No two edges of the offset section cross (quadratic check, bounded).
+    let total = out.len();
+    if total <= 4000 {
+        let mut edges = Vec::with_capacity(total);
+        for &(off, len) in &flat.loops {
+            for i in 0..len {
+                edges.push((off + i, off + (i + 1) % len));
+            }
+        }
+        for (x, &(a, b)) in edges.iter().enumerate() {
+            for &(c, e) in &edges[x + 1..] {
+                if a == c || a == e || b == c || b == e {
+                    continue;
+                }
+                if kernel_api::segments_intersect(out[a], out[b], out[c], out[e]) {
+                    return Err(too_large());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy)]
+struct Vec2 {
+    x: f64,
+    y: f64,
+}
+
+fn polygon_signed(pts: &[Point2]) -> f64 {
+    kernel_api::polygon_signed_area(pts)
+}
+
+/// Extrusion with a draft (taper) angle: every section is the profile offset towards
+/// the material by `|k| · tan(draft)` at the distance `k` from the sketch plane (a
+/// positive angle narrows the solid away from the sketch plane; a symmetric extrusion
+/// narrows towards both ends). Side faces are planar trapezoids.
+#[allow(clippy::too_many_arguments)]
+fn extrude_drafted(
+    profile: &Profile,
+    params: &ExtrudeParams,
+    flat: &Flat,
+    dir: Vec3,
+    along: f64,
+    d0: f64,
+    d1: f64,
+    draft: f64,
+) -> KResult<(Mesh, TopoHistory)> {
+    let t = draft.tan();
+    let mut levels = vec![d0];
+    if d0 * d1 < 0.0 {
+        levels.push(0.0);
+    }
+    levels.push(d1);
+    let n = flat.pts.len() as u32;
+    let mut positions = Vec::with_capacity(levels.len() * n as usize);
+    let mut sections = Vec::with_capacity(levels.len());
+    for &k in &levels {
+        let sec = offset_loops(flat, k.abs() * t)?;
+        let off = dir * k;
+        positions.extend(sec.iter().map(|p| profile.to_world(*p) + off));
+        sections.push(sec);
+    }
+    let cap_of = |sec: &[Point2]| -> KResult<Vec<[u32; 3]>> {
+        let polys: Vec<Vec<Point2>> = flat
+            .loops
+            .iter()
+            .map(|&(off, len)| sec[off..off + len].to_vec())
+            .collect();
+        triangulate(&polys[0], &polys[1..]).map_err(|_| {
+            KernelError::InvalidParameter(
+                "the draft angle is too large for this profile and distance".into(),
+            )
+        })
+    };
+    let start_cap = cap_of(&sections[0])?;
+    let last = levels.len() - 1;
+    let end_cap = cap_of(&sections[last])?;
+    let mut faces = Faces::default();
+    let f_start = faces.id(TopoId::new(&params.feature, FaceRole::StartCap));
+    let f_end = faces.id(TopoId::new(&params.feature, FaceRole::EndCap));
+    let mut triangles = Vec::new();
+    let mut face_ids = Vec::new();
+    for t in &start_cap {
+        triangles.push([t[0], t[2], t[1]]);
+        face_ids.push(f_start);
+    }
+    let base = last as u32 * n;
+    for t in &end_cap {
+        triangles.push([t[0] + base, t[1] + base, t[2] + base]);
+        face_ids.push(f_end);
+    }
+    let loops: Vec<_> = profile.loops().collect();
+    for (li, &(off, len)) in flat.loops.iter().enumerate() {
+        let lp = loops[li];
+        for i in 0..len {
+            let seg = &lp.segments[flat.polys[li].edge_segment[i]];
+            let f = faces.id(TopoId::new(
+                &params.feature,
+                FaceRole::Side {
+                    loop_index: lp.tag,
+                    segment_index: seg.tag,
+                },
+            ));
+            for l in 0..last as u32 {
+                let a = (off + i) as u32 + l * n;
+                let b = (off + (i + 1) % len) as u32 + l * n;
+                triangles.push([a, b, b + n]);
+                triangles.push([a, b + n, a + n]);
+                face_ids.push(f);
+                face_ids.push(f);
+            }
         }
     }
     let mut mesh = Mesh::new(positions, triangles, face_ids, faces.table.clone())?;

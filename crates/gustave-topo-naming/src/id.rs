@@ -61,6 +61,19 @@ pub enum FaceRole {
         /// The vertex that was blended (as named before the fillet).
         vertex: Box<VertexId>,
     },
+    /// Copy of a face made by a pattern or a mirror: instance `index` (1-based; the
+    /// seed itself keeps its names) of `original`.
+    Instance {
+        /// Instance number (row-major for two-direction patterns, 1-based).
+        index: u32,
+        /// Name of the copied face.
+        original: Box<TopoId>,
+    },
+    /// Face offset from `original` (inner wall of a shell).
+    Offset {
+        /// Name of the face it was offset from.
+        original: Box<TopoId>,
+    },
 }
 
 /// A persistent face name: the creating feature plus the face's role in it.
@@ -154,6 +167,8 @@ impl fmt::Display for TopoId {
             FaceRole::Fillet { edge } => write!(f, "fillet[{edge}]"),
             FaceRole::Chamfer { edge } => write!(f, "chamfer[{edge}]"),
             FaceRole::Corner { vertex } => write!(f, "corner[{vertex}]"),
+            FaceRole::Instance { index, original } => write!(f, "i{index}({original})"),
+            FaceRole::Offset { original } => write!(f, "offset({original})"),
         }
     }
 }

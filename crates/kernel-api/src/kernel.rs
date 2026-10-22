@@ -8,6 +8,7 @@ use crate::naming::{
 use crate::profile::Profile;
 use gustave_math::{BBox3, Point3, Transform3, Vec3};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Result of a modelling operation: the new shape and its topological history.
 #[derive(Debug, Clone)]
@@ -291,8 +292,9 @@ pub trait Kernel: Send + Sync {
         feature: &str,
     ) -> KResult<Op<Self::Shape>>;
 
-    /// Triangulates the boundary.
-    fn tessellate(&self, shape: &Self::Shape, tol: &TessellationTolerance) -> KResult<Mesh>;
+    /// Triangulates the boundary. The mesh is shared (`Arc`): backends that already hold
+    /// a mesh return it without copying.
+    fn tessellate(&self, shape: &Self::Shape, tol: &TessellationTolerance) -> KResult<Arc<Mesh>>;
 
     /// Mass properties for a homogeneous `density`.
     fn mass_properties(&self, shape: &Self::Shape, density: f64) -> KResult<MassProperties>;

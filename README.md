@@ -50,9 +50,12 @@ Chaque face reçoit un `TopoId { feature, role }` dérivé de son **origine** :
 `StartCap`, `EndCap`, `Side { loop_index, segment_index }` (extrusion),
 `Revolved { … }` (révolution), `FromInput { input, original }` (booléens),
 `Imported { index }`, `Fillet { edge }` / `Chamfer { edge }` (face créée à la place d'une
-arête), `Corner { vertex }` (coin sphérique d'un congé). Forme texte :
+arête), `Corner { vertex }` (coin sphérique d'un congé), `Instance { index, original }`
+(copie `k` d'une répétition ou d'un miroir), `Offset { original }` (paroi intérieure
+d'une coque, parallèle à la face d'origine). Forme texte :
 `Extrude1/side[2:5]`, `Extrude1/end`, `Cut1/in0(Extrude1/side[2:5])`,
-`Fillet1/fillet[Extrude1/end & Extrude1/side[2:5]]`, relue par `FromStr` (grammaire
+`Fillet1/fillet[Extrude1/end & Extrude1/side[2:5]]`, `Pattern1/i3(Extrude2/end)`,
+`Shell1/offset(Extrude1/start)`, relue par `FromStr` (grammaire
 documentée dans `parse`, récursion bornée, jamais de panique — test de propriétés).
 
 Une **arête** (`EdgeId`) est nommée par ses deux faces triées, `A & B`, plus un rang
@@ -133,7 +136,23 @@ borné par `aire × tolérance` (valeur exposée par `Kernel::approximation_tole
 - **Propriétés de masse** exactes pour le maillage : tétraèdres signés depuis le centre de
   la boîte englobante, moments d'ordre 2 par la formule des moments barycentriques,
   tenseur d'inertie ramené au centre de gravité.
-- **Non pris en charge** (réponse `KernelError::Unsupported`) : coques, dépouille.
+- **Dépouille** (`ExtrudeParams::draft_angle`, |angle| < 89°) : chaque boucle du profil est
+  décalée vers l'intérieur de la matière (onglets aux sommets, côté matière déduit de
+  l'orientation de la boucle) d'une distance proportionnelle à la hauteur ; les faces
+  gardent les noms de l'extrusion droite. Refus (`InvalidParameter`) si un côté
+  disparaîtrait ou si deux côtés se croiseraient. Sans dépouille, le chemin de calcul est
+  inchangé (résultats identiques au bit près).
+- **Coque** (`shell`) d'épaisseur uniforme avec faces ouvertes : solide intérieur obtenu
+  en déplaçant chaque sommet de la solution de norme minimale des décalages des faces qui
+  s'y rencontrent (−t pour une face fermée, +t pour une face ouverte, qui traverse donc la
+  paroi), vérifié (résidu, aucun triangle retourné, distance ≥ t aux faces extérieures),
+  puis soustrait. Faces planes et courbes facettées (cylindre, cône) ; parois
+  intérieures `<fonction>/offset(<face>)`, le bord d'une face ouverte garde le nom de la
+  face. Refus localisé : `Unsupported` pour un sommet où plus de trois plans ne se
+  rejoignent pas, `InvalidParameter` si l'épaisseur fait se croiser les parois.
+- **Caches** : `MeshSolid` partage son maillage (`Arc`) et calcule une seule fois sa
+  topologie (arêtes, sommets) et ses statistiques d'arêtes ; `tessellate` renvoie
+  `Arc<Mesh>` sans copie.
 
 ### Formats d'échange (`kernel_api::io`)
 Écrits à partir des spécifications publiques : STL binaire et ASCII, OBJ (un groupe par
@@ -208,7 +227,8 @@ cd crates/kernel-step/fuzz && cargo +nightly fuzz run read           # fuzzing d
 | Congé du bord d'un cylindre R = 10, r = 2 (chaîne fermée de facettes, profil de test) | ≈ 22 ms |
 
 ## Limites connues
-- Géométrie approchée (facettes) ; pas de B-rep exact, pas de coques. Les congés sont
+- Géométrie approchée (facettes) ; pas de B-rep exact. Coque : épaisseur uniforme
+  seulement, sommets « pointus » (plus de trois plans non concourants) refusés. Les congés sont
   facettés (écart ≤ tolérance cordale, volume vérifié contre les formules analytiques :
   arête seule, boîte entièrement arrondie `a'b'c' + 2r(a'b' + b'c' + c'a') + πr²(a' + b' + c')
   + 4/3 πr³`, contour en onglets, bord de cylindre par Pappus) ; les chanfreins sont exacts.

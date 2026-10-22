@@ -237,6 +237,7 @@ struct Ctx<'a> {
 /// Blends the selected edges of `mesh`.
 pub(crate) fn blend(
     mesh: &Mesh,
+    topo: &MeshTopology,
     requested: &[EdgeId],
     shape: BlendShape,
     feature: &str,
@@ -294,8 +295,7 @@ pub(crate) fn blend(
         eps: 1e-9 * scale.max(1.0),
         scale,
     };
-    let topo = mesh.topology();
-    let selected = select_edges(&topo, requested)?;
+    let selected = select_edges(topo, requested)?;
     // Concave and convex edges together: the concave ones are blended first, then the
     // convex ones on the result, continued over the new concave blends (two-phase).
     let convexity: Vec<Option<bool>> = selected
@@ -303,7 +303,7 @@ pub(crate) fn blend(
         .map(|&e| topo.edges[e].descriptor.convex)
         .collect();
     if convexity.contains(&Some(false)) && convexity.iter().any(|c| *c != Some(false)) {
-        return blend_two_phase(mesh, &topo, &selected, shape, feature, tol);
+        return blend_two_phase(mesh, topo, &selected, shape, feature, tol);
     }
     let tri_planes: Vec<Plane> = (0..mesh.triangles.len())
         .map(|t| {
@@ -475,7 +475,7 @@ pub(crate) fn blend(
     let corners = find_corners(&ctx, &segs, &live, &vplanes);
     // 4. Tools.
     let mut tools = build_tools(
-        &ctx, &segs, &chains, &corners, &vplanes, &names, &topo, n_arc, margin,
+        &ctx, &segs, &chains, &corners, &vplanes, &names, topo, n_arc, margin,
     )?;
     // Differences first (convex edges), then unions (concave edges); when edges of
     // both kinds meet and that order fails, the unions are tried first.
@@ -543,7 +543,7 @@ fn blend_two_phase(
             convex.push(d.id.clone());
         }
     }
-    let (m1, _) = blend(mesh, &concave, shape, feature, tol)?;
+    let (m1, _) = blend(mesh, topo, &concave, shape, feature, tol)?;
     let topo1 = m1.topology();
     let selected_pair = |x: &TopoId, y: &TopoId| {
         convex
@@ -590,7 +590,7 @@ fn blend_two_phase(
         let h = history_between(mesh, &m1, feature);
         return Ok((m1, h));
     }
-    let (m2, _) = blend(&m1, &second, shape, feature, tol)?;
+    let (m2, _) = blend(&m1, &topo1, &second, shape, feature, tol)?;
     let h = history_between(mesh, &m2, feature);
     Ok((m2, h))
 }

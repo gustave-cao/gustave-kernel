@@ -293,6 +293,29 @@ impl Mesh {
         m
     }
 
+    /// Renames every face with `rename`; faces that end up with the same name are
+    /// merged (the face table keeps the first-seen order, so the result is
+    /// deterministic).
+    pub fn rename_faces(&mut self, mut rename: impl FnMut(&TopoId) -> TopoId) {
+        let mut table: Vec<TopoId> = Vec::with_capacity(self.faces.len());
+        let mut index: HashMap<TopoId, u32> = HashMap::with_capacity(self.faces.len());
+        let remap: Vec<u32> = self
+            .faces
+            .iter()
+            .map(|f| {
+                let u = rename(f);
+                *index.entry(u.clone()).or_insert_with(|| {
+                    table.push(u);
+                    table.len() as u32 - 1
+                })
+            })
+            .collect();
+        for f in &mut self.face_ids {
+            *f = remap[*f as usize];
+        }
+        self.faces = table;
+    }
+
     /// Flips the orientation of every triangle.
     pub fn flip(&mut self) {
         for tri in &mut self.triangles {

@@ -84,11 +84,6 @@ fn negative_symmetric_and_oblique_extrusions() {
         k.extrude(&p, &bad),
         Err(KernelError::Degenerate(_))
     ));
-    let draft = ExtrudeParams {
-        draft_angle: Some(0.1),
-        ..ExtrudeParams::new("E", 1.0)
-    };
-    assert!(k.extrude(&p, &draft).expect_err("draft").is_unsupported());
 }
 
 #[test]

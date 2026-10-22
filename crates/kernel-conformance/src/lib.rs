@@ -213,7 +213,8 @@ fn check_valid<K: Kernel>(k: &K, s: &K::Shape, what: &str) -> CaseResult {
 fn sample_mesh<K: Kernel>(k: &K) -> Result<Mesh, CaseError> {
     let p = plate_profile(40.0, 20.0, &[(10.0, 10.0, 4.0), (30.0, 10.0, 4.0)])?;
     let s = k.extrude(&p, &ExtrudeParams::new("Sample", 5.0))?.shape;
-    Ok(k.tessellate(&s, &TessellationTolerance::default())?)
+    let m = k.tessellate(&s, &TessellationTolerance::default())?;
+    Ok(Mesh::clone(&m))
 }
 
 // ------------------------------------------------------------------------------- cases
