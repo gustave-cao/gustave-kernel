@@ -16,7 +16,7 @@ et suite de conformance. Spécification : `docs/01-ARCHITECTURE.md` §2–§3 et
 | Crate | Rôle |
 |---|---|
 | `gustave-topo-naming` | Nommage topologique persistant, indépendant du backend : `TopoId` (faces), `EdgeId` (arêtes), `VertexId` (sommets), forme texte aller-retour (`Display` / `FromStr`), `TopoHistory`, descripteurs géométriques, résolution en 4 étapes (`Resolver` : nom exact → lignée → géométrie → `NeedsRepair` avec candidats). |
-| `kernel-api` | Trait `Kernel` indépendant du backend (dont `edges`, `vertices`, `chamfer_edges`, `fillet_edges`), `Profile` (régions planes validées), réexport du nommage (`gustave-topo-naming`), topologie nommée d'un maillage (`Mesh::topology` : arêtes et sommets nommés), `Mesh`, formats d'échange (STL binaire/ASCII, OBJ, glTF binaire `.glb`, 3MF ; lecture STL). |
+| `kernel-api` | Trait `Kernel` indépendant du backend (dont `edges`, `vertices`, `chamfer_edges`, `fillet_edges`), `Profile` (régions planes validées), réexport du nommage (`gustave-topo-naming`), topologie nommée d'un maillage (`Mesh::topology` : arêtes et sommets nommés), `Mesh`, formats d'échange (STL binaire/ASCII, OBJ, glTF binaire `.glb`, 3MF ; lecture STL, OBJ, 3MF et glTF). |
 | `kernel-mesh` | Backend polyédrique : solides = maillages triangulés fermés. Extrusion, révolution, booléens BSP, chanfreins (exacts) et congés (facettés), balayage hélicoïdal de filetage, transformations, propriétés de masse exactes pour le maillage. |
 | `kernel-conformance` | Cas de conformance génériques (`run_all(&impl Kernel)`) : volumes analytiques, booléens, chanfreins / congés, nommage persistant, **corpus de régression du nommage** (`corpus`), exports relisibles, erreurs typées. |
 | `kernel-step` | STEP (ISO 10303-21, schémas AP214 / AP242) : analyseur/écrivain du format d'échange, export des solides polyédriques en B-rep à faces planes, import des B-rep (plans, cylindres, cônes, sphères, tores, B-splines) en maillages fermés, unités, structure produit, assemblages. |
@@ -183,8 +183,15 @@ borné par `aire × tolérance` (valeur exposée par `Kernel::approximation_tole
 Écrits à partir des spécifications publiques : STL binaire et ASCII, OBJ (un groupe par
 face nommée), glTF 2.0 binaire minimal (positions, normales, indices `u32`, segments
 JSON/BIN alignés sur 4 octets, mise à l'échelle mm → m optionnelle), 3MF (archive ZIP :
-`[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model`). Lecteur STL binaire/ASCII avec
-limites (taille, nombre de triangles), ne panique jamais (tests de propriétés).
+`[Content_Types].xml`, `_rels/.rels`, `3D/3dmodel.model`). Lecteurs avec limites (taille,
+nombre de triangles, profondeur d'imbrication), qui ne paniquent jamais (tests de
+propriétés) : STL binaire/ASCII (`read_stl`), OBJ (`read_obj` : un objet par `o`, polygones
+en éventail, indices négatifs), 3MF (`read_3mf` : partie modèle désignée par
+`_rels/.rels`, composants et transformations, unité convertie en mm, objets de support
+ignorés) et glTF 2.0 (`read_glb` / `read_gltf` : scène par défaut, transformations des
+nœuds, primitives triangulaires, tampon binaire, URI `data:` base64 ou résolu par
+l'appelant, mètres convertis en mm). Ils rendent des `MeshPart` (soupe de triangles
+nommée) ; la fermeture et le nommage des faces sont laissés à l'appelant.
 
 ### STEP (`kernel-step`)
 Écrit à partir de la connaissance publique du format ISO 10303-21 et des schémas EXPRESS
