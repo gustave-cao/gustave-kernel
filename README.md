@@ -168,7 +168,10 @@ borné par `aire × tolérance` (valeur exposée par `Kernel::approximation_tole
   en déplaçant chaque sommet de la solution de norme minimale des décalages des faces qui
   s'y rencontrent (−t pour une face fermée, +t pour une face ouverte, qui traverse donc la
   paroi), vérifié (résidu, aucun triangle retourné, distance ≥ t aux faces extérieures),
-  puis soustrait. Faces planes et courbes facettées (cylindre, cône) ; parois
+  puis soustrait. Une face plane trouée dont un triangle se retournerait (trou agrandi,
+  contour resserré) est retriangulée sur ses contours décalés : la coque d'une pièce
+  percée garde un tube d'épaisseur t autour de chaque trou. Faces planes et courbes
+  facettées (cylindre, cône) ; parois
   intérieures `<fonction>/offset(<face>)`, le bord d'une face ouverte garde le nom de la
   face. Refus localisé : `Unsupported` pour un sommet où plus de trois plans ne se
   rejoignent pas, `InvalidParameter` si l'épaisseur fait se croiser les parois.

@@ -14,11 +14,17 @@
 //! proche d'une autre face — et refusé avec la position du problème : jamais de solide
 //! invalide renvoyé.
 //!
+//! Faces trouées : une face plane percée (trou débouchant ou borgne) est triangulée en
+//! éventail entre le contour et le trou ; le décalage agrandit le trou et resserre le
+//! contour, ce qui retournerait ces triangles. Une face plane dont un triangle se
+//! retourne est donc retriangulée sur ses contours décalés (mêmes sommets et arêtes de
+//! bord) : la coque garde un tube d'épaisseur autour de chaque trou.
+//!
 //! Noms : les faces extérieures gardent leur nom, les parois intérieures s'appellent
 //! `<fonction>/offset(<face d'origine>)`.
 
 use crate::csg::{self, CsgTolerances};
-use kernel_api::gustave_math::{Point3, Vec3};
+use kernel_api::gustave_math::{Point2, Point3, Vec3};
 use kernel_api::{BooleanKind, FaceRole, KResult, KernelError, Mesh, TopoHistory, TopoId};
 use std::collections::{BTreeSet, HashMap};
 
@@ -129,19 +135,19 @@ pub(crate) fn shell(
             )
         })
         .collect();
-    let inner = Mesh::new(
-        inner_pos,
-        mesh.triangles.clone(),
-        mesh.face_ids.clone(),
-        faces,
-    )?;
+    // Faces planes trouées : leurs triangles en éventail (sommets du trou reliés aux
+    // coins) se retournent quand le trou s'agrandit et que le contour se resserre. Ces
+    // faces sont retriangulées sur leurs contours décalés (mêmes sommets, mêmes arêtes
+    // de bord : le maillage reste fermé).
+    let (triangles, face_ids, reference) = retriangulate_flipped(mesh, &inner_pos);
+    let inner = Mesh::new(inner_pos, triangles, face_ids, faces)?;
     let too_thick = |p: Point3| {
         KernelError::InvalidParameter(format!(
             "the shell thickness {t} mm is too large near {}: the inner walls would cross",
             fmt_point(p)
         ))
     };
-    for (ti, (n0, n1)) in mesh.normals.iter().zip(&inner.normals).enumerate() {
+    for (ti, (n0, n1)) in reference.iter().zip(&inner.normals).enumerate() {
         if n0.length() > 0.5 && n0.dot(*n1) <= 1e-6 {
             return Err(too_thick(inner.triangle(ti)[0]));
         }
@@ -171,6 +177,187 @@ pub(crate) fn shell(
         .cloned()
         .collect();
     Ok((result, history))
+}
+
+/// Triangles of the inner mesh: those of `mesh`, except that every **planar** face with
+/// a triangle flipped by the offset is re-triangulated on its boundary loops (outer
+/// loops with their holes) at the offset positions. Returns the triangles, their face
+/// indices and, per triangle, the outer normal it must keep (flip check).
+///
+/// Conception (français) : seules les faces planes dont un triangle se retourne sont
+/// retriangulées, si bien qu'une coque qui réussissait déjà garde exactement le même
+/// maillage (déterminisme). Les contours sont parcourus dans l'ordre des sommets ; un
+/// contour pincé (sommet visité deux fois) ou une triangulation impossible laisse la face
+/// telle quelle — le contrôle de retournement la refuse alors comme avant.
+fn retriangulate_flipped(
+    mesh: &Mesh,
+    inner_pos: &[Point3],
+) -> (Vec<[u32; 3]>, Vec<u32>, Vec<Vec3>) {
+    let normal_of = |tri: &[u32; 3]| {
+        let [a, b, c] = tri.map(|i| inner_pos[i as usize]);
+        (b - a).cross(c - a).normalized().unwrap_or(Vec3::ZERO)
+    };
+    // Faces with a flipped triangle.
+    let mut flipped: BTreeSet<u32> = BTreeSet::new();
+    for (ti, tri) in mesh.triangles.iter().enumerate() {
+        let n0 = mesh.normals[ti];
+        if n0.length() > 0.5 && n0.dot(normal_of(tri)) <= 1e-6 {
+            flipped.insert(mesh.face_ids[ti]);
+        }
+    }
+    let mut replaced: HashMap<u32, (Vec<[u32; 3]>, Vec3)> = HashMap::new();
+    for &f in &flipped {
+        if let Some(r) = retriangulate_face(mesh, inner_pos, f) {
+            replaced.insert(f, r);
+        }
+    }
+    let mut triangles = Vec::with_capacity(mesh.triangles.len());
+    let mut face_ids = Vec::with_capacity(mesh.triangles.len());
+    let mut reference = Vec::with_capacity(mesh.triangles.len());
+    let mut emitted: BTreeSet<u32> = BTreeSet::new();
+    for (ti, tri) in mesh.triangles.iter().enumerate() {
+        let f = mesh.face_ids[ti];
+        match replaced.get(&f) {
+            Some((tris, n)) => {
+                // The new triangles of a face take the place of its first triangle.
+                if emitted.insert(f) {
+                    for t in tris {
+                        triangles.push(*t);
+                        face_ids.push(f);
+                        reference.push(*n);
+                    }
+                }
+            }
+            None => {
+                triangles.push(*tri);
+                face_ids.push(f);
+                reference.push(mesh.normals[ti]);
+            }
+        }
+    }
+    (triangles, face_ids, reference)
+}
+
+/// Re-triangulates the planar face `f` of `mesh` at the positions `pos`; `None` when the
+/// face is not planar or its boundary is not made of simple loops.
+fn retriangulate_face(mesh: &Mesh, pos: &[Point3], f: u32) -> Option<(Vec<[u32; 3]>, Vec3)> {
+    let tris: Vec<[u32; 3]> = mesh
+        .triangles
+        .iter()
+        .zip(&mesh.face_ids)
+        .filter(|(_, g)| **g == f)
+        .map(|(t, _)| *t)
+        .collect();
+    let normals: Vec<Vec3> = mesh
+        .normals
+        .iter()
+        .zip(&mesh.face_ids)
+        .filter(|(n, g)| **g == f && n.length() > 0.5)
+        .map(|(n, _)| *n)
+        .collect();
+    let n = *normals.first()?;
+    if normals.iter().any(|m| m.dot(n) < 1.0 - 1e-9) {
+        return None; // courbe facettée : pas de retriangulation
+    }
+    // Directed boundary edges (their reverse is not an edge of the face).
+    let mut edges: BTreeSet<(u32, u32)> = BTreeSet::new();
+    for t in &tris {
+        for k in 0..3 {
+            edges.insert((t[k], t[(k + 1) % 3]));
+        }
+    }
+    let boundary: Vec<(u32, u32)> = edges
+        .iter()
+        .copied()
+        .filter(|(a, b)| !edges.contains(&(*b, *a)))
+        .collect();
+    let mut next: HashMap<u32, u32> = HashMap::new();
+    for (a, b) in &boundary {
+        if next.insert(*a, *b).is_some() {
+            return None; // contour pincé
+        }
+    }
+    let mut loops: Vec<Vec<u32>> = Vec::new();
+    let mut seen: BTreeSet<u32> = BTreeSet::new();
+    for (start, _) in &boundary {
+        if seen.contains(start) {
+            continue;
+        }
+        let mut l = vec![*start];
+        seen.insert(*start);
+        let mut cur = *next.get(start)?;
+        while cur != *start {
+            if !seen.insert(cur) || l.len() > boundary.len() {
+                return None;
+            }
+            l.push(cur);
+            cur = *next.get(&cur)?;
+        }
+        loops.push(l);
+    }
+    // Plane basis.
+    let u = n.any_orthogonal().normalized()?;
+    let v = n.cross(u);
+    let o = pos[loops.first()?[0] as usize];
+    let to2 = |i: u32| {
+        let d = pos[i as usize] - o;
+        Point2::new(d.dot(u), d.dot(v))
+    };
+    let area = |l: &[u32]| {
+        let m = l.len();
+        (0..m)
+            .map(|k| {
+                let (p, q) = (to2(l[k]), to2(l[(k + 1) % m]));
+                p.x * q.y - q.x * p.y
+            })
+            .sum::<f64>()
+            * 0.5
+    };
+    let (outers, holes): (Vec<Vec<u32>>, Vec<Vec<u32>>) =
+        loops.into_iter().partition(|l| area(l) > 0.0);
+    let inside = |p: Point2, l: &[u32]| {
+        let m = l.len();
+        let mut c = false;
+        for k in 0..m {
+            let (a, b) = (to2(l[k]), to2(l[(k + 1) % m]));
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y) {
+                c = !c;
+            }
+        }
+        c
+    };
+    let mut out = Vec::new();
+    let mut assigned = vec![false; holes.len()];
+    for (oi, outer) in outers.iter().enumerate() {
+        // Holes inside this outer loop and not inside a smaller one.
+        let mine: Vec<usize> = (0..holes.len())
+            .filter(|&h| {
+                let p = to2(holes[h][0]);
+                inside(p, outer)
+                    && !outers.iter().enumerate().any(|(oj, other)| {
+                        oj != oi && area(other) < area(outer) && inside(p, other)
+                    })
+            })
+            .collect();
+        let outer2: Vec<Point2> = outer.iter().map(|&i| to2(i)).collect();
+        let holes2: Vec<Vec<Point2>> = mine
+            .iter()
+            .map(|&h| holes[h].iter().map(|&i| to2(i)).collect())
+            .collect();
+        let local = crate::triangulate(&outer2, &holes2).ok()?;
+        let mut index: Vec<u32> = outer.clone();
+        for &h in &mine {
+            assigned[h] = true;
+            index.extend(&holes[h]);
+        }
+        for t in local {
+            out.push(t.map(|k| index[k as usize]));
+        }
+    }
+    if assigned.iter().any(|a| !a) || out.is_empty() {
+        return None;
+    }
+    Some((out, n))
 }
 
 fn fmt_point(p: Point3) -> String {

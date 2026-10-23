@@ -189,3 +189,41 @@ fn shell_of_a_cylinder_is_close_to_the_analytic_volume() {
     let exact = std::f64::consts::PI * (100.0 * 20.0 - 81.0 * 19.0);
     assert!((v - exact).abs() / exact < 0.01, "{v} vs {exact}");
 }
+
+#[test]
+fn shell_of_a_plate_with_a_through_hole_keeps_a_tube_around_it() {
+    // Conception (français) : la face supérieure trouée est triangulée en éventail ; le
+    // décalage (trou agrandi, contour resserré) retournerait ces triangles : la face est
+    // retriangulée sur ses contours décalés.
+    let k = MeshKernel::new();
+    let b = boxed(&k, [40.0, 30.0, 20.0], "B");
+    let below = Transform3::from_frame(Point3::new(0.0, 0.0, -1.0), Vec3::X, Vec3::Y).expect("f");
+    let p = Profile::rectangle(below, 15.0, 10.0, 10.0, 10.0).expect("p");
+    let tool = k
+        .extrude(&p, &ExtrudeParams::new("H", 22.0))
+        .expect("tool")
+        .shape;
+    let plate = k
+        .boolean(&b, &tool, kernel_api::BooleanKind::Difference, "Cut")
+        .expect("cut")
+        .shape;
+    assert!((plate.mesh().volume() - 22000.0).abs() < 1e-6);
+    let top = plate
+        .mesh()
+        .faces
+        .iter()
+        .find(|f| f.root() == &TopoId::new("B", FaceRole::EndCap))
+        .cloned()
+        .expect("top");
+    let r = k
+        .shell(&plate, std::slice::from_ref(&top), 2.0, "Shell1")
+        .expect("shell of a holed plate");
+    assert!(k.check(&r.shape).is_valid());
+    let v = r.shape.mesh().volume();
+    let exact = (40.0 * 30.0 - 100.0) * 20.0 - (36.0 * 26.0 - 14.0 * 14.0) * 18.0;
+    assert!((v - exact).abs() < 1e-6, "{v} vs {exact}");
+    let again = k
+        .shell(&plate, std::slice::from_ref(&top), 2.0, "Shell1")
+        .expect("again");
+    assert_eq!(again.shape.mesh(), r.shape.mesh());
+}
