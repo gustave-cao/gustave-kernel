@@ -755,9 +755,7 @@ fn check_overlaps(
                             message: format!(
                                 "the {what} is too large for edges {} and {}: their blends \
                                  overlap on face {}",
-                                names[s.edge],
-                                names[o.edge],
-                                ctx.mesh.faces[s.face[side] as usize]
+                                names[s.edge], names[o.edge], ctx.mesh.faces[s.face[side] as usize]
                             ),
                         });
                     }

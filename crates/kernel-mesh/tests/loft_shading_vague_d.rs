@@ -2,8 +2,8 @@
 //! ombré par pans plats, sans mélange des normales aux arêtes du tronc de pyramide ;
 //! un lissage carré → cercle reste lisse sur sa partie courbe.
 
-use kernel_api::gustave_math::{Transform3, Vec3};
 use kernel_api::Profile;
+use kernel_api::gustave_math::{Transform3, Vec3};
 use kernel_mesh::MeshKernel;
 
 fn at(z: f64) -> Transform3 {
