@@ -428,11 +428,14 @@ pub(crate) fn blend(
                 };
                 let den = (s.phi + a).sin();
                 if s.phi + a >= std::f64::consts::PI - 1e-6 || den <= 1e-9 {
-                    return Err(KernelError::InvalidParameter(format!(
-                        "chamfer angle too large for edge {name}: the bevel would not reach \
-                         the other face (the faces meet at {:.1} degrees)",
-                        s.phi.to_degrees()
-                    )));
+                    return Err(KernelError::BlendFailed {
+                        edge: name.to_string(),
+                        message: format!(
+                            "chamfer angle too large for edge {name}: the bevel would not \
+                             reach the other face (the faces meet at {:.1} degrees)",
+                            s.phi.to_degrees()
+                        ),
+                    });
                 }
                 let other = distance * a.sin() / den;
                 let mut sb = [other; 2];
@@ -677,10 +680,13 @@ fn check_extent(
                 e(a, b, q) >= lim && e(b, c, q) >= lim && e(c, a, q) >= lim
             });
             if !inside {
-                return Err(KernelError::InvalidParameter(format!(
-                    "the {what} is too large for edge {}: it would run off face {}",
-                    names[s.edge], mesh.faces[s.face[side] as usize]
-                )));
+                return Err(KernelError::BlendFailed {
+                    edge: names[s.edge].to_string(),
+                    message: format!(
+                        "the {what} is too large for edge {}: it would run off face {}",
+                        names[s.edge], mesh.faces[s.face[side] as usize]
+                    ),
+                });
             }
         }
     }
@@ -744,11 +750,16 @@ fn check_overlaps(
                         continue;
                     }
                     if seg_dist(q, o) < o.setback[oside] - tol {
-                        return Err(KernelError::InvalidParameter(format!(
-                            "the {what} is too large for edges {} and {}: their blends \
-                             overlap on face {}",
-                            names[s.edge], names[o.edge], ctx.mesh.faces[s.face[side] as usize]
-                        )));
+                        return Err(KernelError::BlendFailed {
+                            edge: names[s.edge].to_string(),
+                            message: format!(
+                                "the {what} is too large for edges {} and {}: their blends \
+                                 overlap on face {}",
+                                names[s.edge],
+                                names[o.edge],
+                                ctx.mesh.faces[s.face[side] as usize]
+                            ),
+                        });
                     }
                 }
             }
@@ -1206,17 +1217,20 @@ fn build_tools(
                 .any(|(p, q)| (*q - *p).dot(t) <= 1e-9 * ctx.scale)
             {
                 let s = &segs[chain.segs[k].0];
-                return Err(KernelError::InvalidParameter(format!(
-                    "the {} is too large for edge {} (the blend would fold over itself; \
-                     the edge piece is {:.3} mm long)",
-                    if ctx.shape.is_fillet() {
-                        "fillet radius"
-                    } else {
-                        "chamfer size"
-                    },
-                    names[s.edge],
-                    s.length()
-                )));
+                return Err(KernelError::BlendFailed {
+                    edge: names[s.edge].to_string(),
+                    message: format!(
+                        "the {} is too large for edge {} (the blend would fold over \
+                         itself; the edge piece is {:.3} mm long)",
+                        if ctx.shape.is_fillet() {
+                            "fillet radius"
+                        } else {
+                            "chamfer size"
+                        },
+                        names[s.edge],
+                        s.length()
+                    ),
+                });
             }
         }
         // Side strips.

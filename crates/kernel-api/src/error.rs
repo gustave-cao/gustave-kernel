@@ -27,6 +27,16 @@ pub enum KernelError {
     /// An invalid parameter value (NaN, negative tolerance, out of range…).
     #[error("invalid parameter: {0}")]
     InvalidParameter(String),
+    /// A blend (fillet, chamfer) cannot be built on one edge of the selection: the size
+    /// is too large there, or the edge geometry does not allow it. `edge` is the
+    /// persistent name of the failing edge, so that callers can point at it.
+    #[error("invalid parameter: {message}")]
+    BlendFailed {
+        /// Persistent name of the edge (`EdgeId` text).
+        edge: String,
+        /// Explanation (English).
+        message: String,
+    },
     /// A boolean operation could not produce a valid solid.
     #[error("boolean operation failed: {0}")]
     BooleanFailed(String),

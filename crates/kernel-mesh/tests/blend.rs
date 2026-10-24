@@ -175,9 +175,10 @@ fn chamfer_distance_and_angle() {
         angle: Some(95f64.to_radians()),
         ..p
     };
+    // R-1145 : l'arête en échec est désignée.
     assert!(matches!(
         k.chamfer_edges(&s, &steep),
-        Err(KernelError::InvalidParameter(_))
+        Err(KernelError::BlendFailed { edge, .. }) if !edge.is_empty()
     ));
 }
 
@@ -427,7 +428,8 @@ fn blend_errors_are_typed() {
     // Radius larger than the faces allow.
     assert!(matches!(
         k.fillet_edges(&s, &FilletParams::new("F", vec![e.clone()], 35.0)),
-        Err(KernelError::InvalidParameter(m)) if m.contains("too large")
+        Err(KernelError::BlendFailed { edge, message })
+            if message.contains("too large") && edge == e.to_string()
     ));
     assert!(matches!(
         k.chamfer_edges(&s, &ChamferParams::equal("C", vec![e.clone()], 0.0)),
@@ -648,7 +650,7 @@ fn separate_blends_overlapping_on_a_face_are_refused() {
         .fillet_edges(&s, &FilletParams::new("F", edges.clone(), 16.0))
         .expect_err("overlap");
     assert!(
-        matches!(&err, KernelError::InvalidParameter(m) if m.contains("overlap")),
+        matches!(&err, KernelError::BlendFailed { message, .. } if message.contains("overlap")),
         "{err}"
     );
     let ok = k
