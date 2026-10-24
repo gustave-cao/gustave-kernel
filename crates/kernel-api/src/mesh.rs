@@ -43,8 +43,14 @@ impl EdgeStats {
     }
 }
 
+/// Largest angle (degrees) between two triangle normals of one face that are still
+/// averaged into a smooth vertex normal ([`Mesh::render_buffers`]); a sharper crease
+/// inside a face stays a visible edge in the shading.
+pub const SMOOTH_CREASE_DEG: f64 = 40.0;
+
 /// `f32` buffers ready for GPU upload or exchange formats: vertices are split where
-/// faces meet (sharp edges) and shared within a face (smooth shading inside a face).
+/// faces meet (sharp edges) and shared within a face (smooth shading inside a face,
+/// except across creases sharper than [`SMOOTH_CREASE_DEG`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderBuffers {
     /// Vertex positions.
@@ -378,12 +384,29 @@ impl Mesh {
             .collect()
     }
 
-    /// Builds `f32` render buffers: one vertex per (position, face) pair with a normal
-    /// averaged over that face's incident triangles (angle-weighted).
+    /// Builds `f32` render buffers: one vertex per (position, face, smoothing group) with
+    /// a normal averaged over that face's incident triangles (angle-weighted). Triangles
+    /// of one face meeting at a sharp crease (more than [`SMOOTH_CREASE_DEG`] between
+    /// their normals: the corners of a loft between two squares, a coarse polygon) are
+    /// not averaged together, so a faceted face is not shaded as a smeared curve.
     pub fn render_buffers(&self) -> RenderBuffers {
-        let mut map: HashMap<(u32, u32), u32> = HashMap::with_capacity(self.positions.len() * 2);
-        let mut acc: Vec<Vec3> = Vec::new();
-        let mut out = RenderBuffers::default();
+        // Lissage par sommet borné par un angle de pli (revue doc 19, R-1153) : une
+        // moyenne sur toute la face mélangeait les pans d'un lissage carré → carré et
+        // produisait des bandes claires et sombres.
+        let crease_cos = SMOOTH_CREASE_DEG.to_radians().cos();
+        let nt = self.triangles.len();
+        let unit: Vec<Vec3> = (0..nt)
+            .map(|ti| {
+                self.normals
+                    .get(ti)
+                    .copied()
+                    .and_then(Vec3::normalized)
+                    .unwrap_or(Vec3::ZERO)
+            })
+            .collect();
+        // Coins de triangles groupés par (sommet, face), avec leur poids angulaire.
+        let mut corners: HashMap<(u32, u32), Vec<(usize, f64)>> =
+            HashMap::with_capacity(self.positions.len() * 2);
         for (ti, t) in self.triangles.iter().enumerate() {
             let f = self.face_ids.get(ti).copied().unwrap_or(0);
             let p = [
@@ -391,33 +414,42 @@ impl Mesh {
                 self.positions[t[1] as usize],
                 self.positions[t[2] as usize],
             ];
-            let n = self.normals.get(ti).copied().unwrap_or(Vec3::ZERO);
             for k in 0..3 {
-                let key = (t[k], f);
-                let idx = *map.entry(key).or_insert_with(|| {
-                    let q = p[k];
-                    out.positions.push([q.x as f32, q.y as f32, q.z as f32]);
-                    acc.push(Vec3::ZERO);
-                    (out.positions.len() - 1) as u32
-                });
                 let e1 = p[(k + 1) % 3] - p[k];
                 let e2 = p[(k + 2) % 3] - p[k];
                 let w = match (e1.normalized(), e2.normalized()) {
                     (Some(u), Some(v)) => u.dot(v).clamp(-1.0, 1.0).acos(),
                     _ => 0.0,
                 };
-                acc[idx as usize] += n * w;
+                corners.entry((t[k], f)).or_default().push((ti, w));
+            }
+        }
+        let mut map: HashMap<(u32, u32, [u32; 3]), u32> =
+            HashMap::with_capacity(self.positions.len() * 2);
+        let mut out = RenderBuffers::default();
+        for (ti, t) in self.triangles.iter().enumerate() {
+            let f = self.face_ids.get(ti).copied().unwrap_or(0);
+            let own = unit[ti];
+            for &v in t {
+                let mut acc = Vec3::ZERO;
+                for &(tj, w) in &corners[&(v, f)] {
+                    if tj == ti || unit[tj].dot(own) >= crease_cos {
+                        acc += self.normals.get(tj).copied().unwrap_or(Vec3::ZERO) * w;
+                    }
+                }
+                let u = acc.normalized().unwrap_or(Vec3::Z);
+                let n = [u.x as f32, u.y as f32, u.z as f32];
+                let key = (v, f, n.map(f32::to_bits));
+                let idx = *map.entry(key).or_insert_with(|| {
+                    let q = self.positions[v as usize];
+                    out.positions.push([q.x as f32, q.y as f32, q.z as f32]);
+                    out.normals.push(n);
+                    (out.positions.len() - 1) as u32
+                });
                 out.indices.push(idx);
             }
             out.triangle_faces.push(f);
         }
-        out.normals = acc
-            .into_iter()
-            .map(|v| {
-                let u = v.normalized().unwrap_or(Vec3::Z);
-                [u.x as f32, u.y as f32, u.z as f32]
-            })
-            .collect();
         out
     }
 }
@@ -559,8 +591,9 @@ pub(crate) mod tests {
     fn render_buffers_split_by_face() {
         let m = box_mesh(1.0, 1.0, 1.0);
         let rb = m.render_buffers();
-        // Single face id: vertices shared.
-        assert_eq!(rb.positions.len(), 8);
+        // Single face id, but 90° creases (R-1153): each corner gets one vertex per
+        // flat side meeting there.
+        assert_eq!(rb.positions.len(), 24);
         assert_eq!(rb.indices.len(), 36);
     }
 }

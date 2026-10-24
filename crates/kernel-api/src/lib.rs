@@ -28,7 +28,7 @@ pub use kernel::{
     Axis, BooleanKind, ChamferParams, ExtrudeParams, FilletParams, Kernel, MassProperties, Op,
     RevolveParams, TessellationTolerance, ValidityReport,
 };
-pub use mesh::{EdgeStats, Mesh, RenderBuffers, weld_map};
+pub use mesh::{EdgeStats, Mesh, RenderBuffers, SMOOTH_CREASE_DEG, weld_map};
 pub use naming::{
     EdgeDescriptor, EdgeId, EdgeRef, EdgeReference, EntityId, FaceDescriptor, FaceRef,
     FaceReference, FaceRole, MatchTolerance, NeedsRepair, ParseIdError, RepairCandidate,
