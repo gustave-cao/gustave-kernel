@@ -96,9 +96,10 @@ pub struct ExportOptions {
     /// Length uncertainty written in the representation context (mm).
     pub uncertainty: f64,
     /// Advanced B-reps only: write the curved faces recognised as cylinders (holes,
-    /// extruded circles and arcs, fillets of straight edges) as `CYLINDRICAL_SURFACE`
-    /// bounded by `CIRCLE` and `LINE` edges instead of facets (ADR-0022). Off by default
-    /// so that existing outputs stay byte for byte identical.
+    /// extruded circles and arcs, fillets of straight edges) as `CYLINDRICAL_SURFACE`,
+    /// and those recognised as cones (drill points, chamfers of round edges) as
+    /// `CONICAL_SURFACE`, bounded by `CIRCLE` and `LINE` edges instead of facets
+    /// (ADR-0022). Off by default so that existing outputs stay byte for byte identical.
     pub analytic_surfaces: bool,
 }
 
@@ -146,6 +147,9 @@ pub struct ExportStats {
     pub instances: u64,
     /// Faces written as `CYLINDRICAL_SURFACE` ([`ExportOptions::analytic_surfaces`]).
     pub cylindrical_faces: usize,
+    /// Faces written as `CONICAL_SURFACE` (drill points, chamfers of round edges;
+    /// [`ExportOptions::analytic_surfaces`]).
+    pub conical_faces: usize,
     /// Curved surfaces of the model (connected facets of a same named face that are not
     /// coplanar) written as planar facets: the file approximates them.
     pub faceted_curved: usize,
@@ -864,6 +868,17 @@ impl Emitter {
                             vec![p::s(""), p::id(pl), p::r(c.radius)],
                         ),
                         c.outward,
+                    )
+                }
+                Surface::Cone(k, _) => {
+                    let pl = self.placement(k.origin, k.axis, k.axis.any_orthogonal());
+                    self.stats.conical_faces += 1;
+                    (
+                        self.w.add(
+                            "CONICAL_SURFACE",
+                            vec![p::s(""), p::id(pl), p::r(k.radius), p::r(k.tan.atan())],
+                        ),
+                        k.outward,
                     )
                 }
             };

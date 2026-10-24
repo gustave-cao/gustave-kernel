@@ -16,8 +16,16 @@
 //! de deux faces ou répété dans une boucle) ; un parcours est calculé une seule fois et
 //! partagé, à l'envers, par la face voisine.
 //!
-//! Les cônes, tores et sphères restent en facettes (plan dans l'ADR-0022) ; ils sont
-//! comptés dans [`Plan::faceted_curved`] pour avertir l'utilisateur.
+//! Un groupe qui n'est pas un cylindre peut être un **cône** (revue doc 19 R-1137) : fond
+//! de perçage à pointe, chanfrein d'arbre ou de trou. Ses normales font toutes le même angle
+//! avec l'axe ; ses sommets forment deux cercles coaxiaux (ou un cercle et la pointe). Il
+//! devient une face `CONICAL_SURFACE`, et le bord commun avec le cylindre voisin est un
+//! cercle : le cylindre n'est plus découpé en cordes par les facettes du cône et reste
+//! exact. Deux surfaces de révolution coaxiales se bordent donc par un cercle, comme une
+//! surface de révolution et un plan perpendiculaire à son axe.
+//!
+//! Les tores et sphères restent en facettes (plan dans l'ADR-0022) ; ils sont comptés dans
+//! [`Plan::faceted_curved`] pour avertir l'utilisateur.
 
 use crate::export::PolyFaces;
 use kernel_api::gustave_math::{Point3, Vec3};
@@ -36,6 +44,21 @@ pub(crate) struct Cylinder {
     pub outward: bool,
 }
 
+/// A cone recognised from facets (STEP `CONICAL_SURFACE`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Cone {
+    /// Centre of the reference circle, on the axis.
+    pub origin: Point3,
+    /// Unit axis direction, along which the radius grows.
+    pub axis: Vec3,
+    /// Radius of the reference circle (mm, > 0).
+    pub radius: f64,
+    /// Tangent of the semi-angle (> 0): radius growth per unit of height along `axis`.
+    pub tan: f64,
+    /// The facet normals point away from the axis (a boss), not towards it (a hole).
+    pub outward: bool,
+}
+
 /// Surface carrying an exported face.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Surface {
@@ -43,6 +66,56 @@ pub(crate) enum Surface {
     Plane(Vec3),
     /// Cylinder; `usize` is the recognised group it comes from.
     Cylinder(Cylinder, usize),
+    /// Cone; `usize` is the recognised group it comes from.
+    Cone(Cone, usize),
+}
+
+/// A surface of revolution seen through its axis: cylinder (`tan == 0`) or cone.
+#[derive(Debug, Clone, Copy)]
+struct Revolved {
+    origin: Point3,
+    axis: Vec3,
+    radius: f64,
+    tan: f64,
+    group: usize,
+}
+
+impl Revolved {
+    fn of(s: &Surface) -> Option<Self> {
+        match *s {
+            Surface::Plane(_) => None,
+            Surface::Cylinder(c, group) => Some(Self {
+                origin: c.origin,
+                axis: c.axis,
+                radius: c.radius,
+                tan: 0.0,
+                group,
+            }),
+            Surface::Cone(k, group) => Some(Self {
+                origin: k.origin,
+                axis: k.axis,
+                radius: k.radius,
+                tan: k.tan,
+                group,
+            }),
+        }
+    }
+    fn height(&self, p: Point3) -> f64 {
+        (p - self.origin).dot(self.axis)
+    }
+    fn radius_at(&self, p: Point3) -> f64 {
+        self.radius + self.tan * self.height(p)
+    }
+    fn axis_distance(&self, p: Point3) -> f64 {
+        let rel = p - self.origin;
+        (rel - self.axis * rel.dot(self.axis)).length()
+    }
+    fn contains(&self, p: Point3, tol: f64) -> bool {
+        (self.axis_distance(p) - self.radius_at(p)).abs() <= tol
+    }
+    fn coaxial(&self, o: &Self, tol: f64) -> bool {
+        self.axis.dot(o.axis).abs() >= 1.0 - 1e-9 && self.axis_distance(o.origin) <= tol
+    }
 }
 
 /// A face of the plan: surface and vertex loops (indices into the positions). For a
@@ -199,10 +272,35 @@ fn fit_cylinder(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<
     {
         return None;
     }
-    let verts: BTreeSet<u32> = group
+    let verts: Vec<u32> = group_vertices(pf, group).into_iter().collect();
+    let (origin, radius) = fit_circle(pts, &verts, axis, tol, size)?;
+    // Les normales regardent toutes l'axe ou s'en détournent toutes.
+    let outward = normal_sense(pf, group, origin, axis, 0.5)?;
+    Some(Cylinder {
+        origin,
+        axis,
+        radius,
+        outward,
+    })
+}
+
+fn group_vertices(pf: &PolyFaces, group: &[usize]) -> BTreeSet<u32> {
+    group
         .iter()
         .flat_map(|&f| pf.faces[f].loops.iter().flatten().copied())
-        .collect();
+        .collect()
+}
+
+/// Circle through the vertices `verts` seen along `axis` (Kåsa least squares, centred
+/// coordinates): its centre, in the plane through the vertices' centroid, and its radius;
+/// `None` when a vertex is off the circle by more than `tol`.
+fn fit_circle(
+    pts: &[Point3],
+    verts: &[u32],
+    axis: Vec3,
+    tol: f64,
+    size: f64,
+) -> Option<(Point3, f64)> {
     if verts.len() < 3 {
         return None;
     }
@@ -219,7 +317,7 @@ fn fit_cylinder(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<
     };
     let mut m = [[0.0f64; 3]; 3];
     let mut b = [0.0f64; 3];
-    for &v in &verts {
+    for &v in verts {
         let (x, y) = q(v);
         let a = [x, y, 1.0];
         let rhs = -(x * x + y * y);
@@ -246,8 +344,20 @@ fn fit_cylinder(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<
     }) {
         return None;
     }
-    let origin = m0 + e1 * cx + e2 * cy;
-    // Les normales regardent toutes l'axe ou s'en détournent toutes.
+    Some((m0 + e1 * cx + e2 * cy, radius))
+}
+
+/// `Some(true)` when every facet normal of `group` points away from the axis, `Some(false)`
+/// when they all point towards it; `None` when they disagree or a radial component is
+/// below `min`.
+fn normal_sense(
+    pf: &PolyFaces,
+    group: &[usize],
+    origin: Point3,
+    axis: Vec3,
+    min: f64,
+) -> Option<bool> {
+    let pts = &pf.positions;
     let mut sense = 0i32;
     for &fi in group {
         let face = &pf.faces[fi];
@@ -259,7 +369,7 @@ fn fit_cylinder(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<
         let rel = (Point3::ORIGIN + c) - origin;
         let radial = (rel - axis * rel.dot(axis)).normalized()?;
         let s = radial.dot(face.normal);
-        if s.abs() < 0.5 {
+        if s.abs() < min {
             return None;
         }
         let s = if s > 0.0 { 1 } else { -1 };
@@ -268,11 +378,87 @@ fn fit_cylinder(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<
         }
         sense = s;
     }
-    Some(Cylinder {
+    Some(sense > 0)
+}
+
+/// Cone through every vertex of the faces `group`, if there is one: the facet normals
+/// make a same angle with the axis, and the vertices form two coaxial circles of
+/// different radii (or one circle and the apex).
+fn fit_cone(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<Cone> {
+    let pts = &pf.positions;
+    let normals: Vec<Vec3> = group.iter().map(|&f| pf.faces[f].normal).collect();
+    // Les pointes des normales sont sur un cercle de la sphère unité : l'axe est la
+    // normale du plan de ce cercle.
+    let n0 = normals[0];
+    let d1 = normals
+        .iter()
+        .map(|&n| n - n0)
+        .max_by(|a, b| a.length().total_cmp(&b.length()))?;
+    let axis = normals
+        .iter()
+        .map(|&n| d1.cross(n - n0))
+        .max_by(|a, b| a.length().total_cmp(&b.length()))?;
+    if axis.length() < 1e-6 {
+        return None;
+    }
+    let axis = axis.normalized()?;
+    let c = n0.dot(axis);
+    if c.abs() < 1e-6
+        || c.abs() > 1.0 - 1e-6
+        || normals.iter().any(|n| (n.dot(axis) - c).abs() > 1e-7)
+    {
+        return None;
+    }
+    // Sommets rangés par hauteur le long de l'axe : deux niveaux exactement.
+    let verts = group_vertices(pf, group);
+    let base = pts[*verts.first()? as usize];
+    let mut by_height: Vec<(f64, u32)> = verts
+        .iter()
+        .map(|&v| ((pts[v as usize] - base).dot(axis), v))
+        .collect();
+    by_height.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut levels: Vec<Vec<u32>> = Vec::new();
+    let mut last = f64::NEG_INFINITY;
+    for &(h, v) in &by_height {
+        if h - last > tol {
+            levels.push(Vec::new());
+        }
+        if let Some(l) = levels.last_mut() {
+            l.push(v);
+        }
+        last = h;
+    }
+    if levels.len() != 2 {
+        return None;
+    }
+    let mut circles: Vec<(Point3, f64)> = Vec::with_capacity(2);
+    for l in &levels {
+        match l.len() {
+            1 => circles.push((pts[l[0] as usize], 0.0)),
+            2 => return None,
+            _ => circles.push(fit_circle(pts, l, axis, tol, size)?),
+        }
+    }
+    let ((c0, r0), (c1, r1)) = (circles[0], circles[1]);
+    let off = c1 - c0;
+    let h = off.dot(axis);
+    if (off - axis * h).length() > tol || (r1 - r0).abs() <= tol || h.abs() <= tol {
+        return None;
+    }
+    // Axe orienté vers les grands rayons ; cercle de référence : le plus grand.
+    let (axis, origin, radius, small) = if r1 > r0 {
+        (if h > 0.0 { axis } else { -axis }, c1, r1, r0)
+    } else {
+        (if h > 0.0 { -axis } else { axis }, c0, r0, r1)
+    };
+    let tan = (radius - small) / h.abs();
+    let outward = normal_sense(pf, group, origin, axis, 1e-3)?;
+    Some(Cone {
         origin,
         axis,
         radius,
-        outward: sense > 0,
+        tan,
+        outward,
     })
 }
 
@@ -334,13 +520,9 @@ fn lines(pts: &[Point3], verts: &[u32]) -> Vec<Edge> {
     out
 }
 
-fn radial_distance(c: &Cylinder, p: Point3) -> f64 {
-    let rel = p - c.origin;
-    (rel - c.axis * rel.dot(c.axis)).length()
-}
-
-/// Geometry of the run `verts` between faces `fa` and `fb`; `Err(group)` when a
-/// cylinder's boundary is not a line or a circle (the group falls back to facets).
+/// Geometry of the run `verts` between faces `fa` and `fb`; `Err(group)` when the
+/// boundary of a cylinder or a cone is not a line or a circle (the group falls back to
+/// facets).
 fn classify(
     pts: &[Point3],
     verts: &[u32],
@@ -348,26 +530,27 @@ fn classify(
     fb: &Face,
     tol: f64,
 ) -> Result<Vec<Edge>, usize> {
-    let cyls: Vec<(Cylinder, usize)> = [fa.surface, fb.surface]
+    let revs: Vec<Revolved> = [fa.surface, fb.surface]
         .iter()
-        .filter_map(|s| match s {
-            Surface::Cylinder(c, g) => Some((*c, *g)),
-            Surface::Plane(_) => None,
-        })
+        .filter_map(Revolved::of)
         .collect();
-    let Some(&(cyl, group)) = cyls.first() else {
+    let Some(&rev) = revs.first() else {
         return Ok(lines(pts, verts));
     };
+    let group = rev.group;
     let (first, last) = (verts[0], verts[verts.len() - 1]);
     let (p0, pn) = (pts[first as usize], pts[last as usize]);
-    let on = |c: &Cylinder, p: Point3| (radial_distance(c, p) - c.radius).abs() <= tol;
-    // Génératrice : parcours droit parallèle à l'axe, sur le(s) cylindre(s).
+    // Génératrice : parcours droit parallèle à l'axe, sur le(s) cylindre(s). Les
+    // génératrices de cône (cône coupé par un plan axial) restent en facettes.
     let straight = first != last
         && (1..verts.len() - 1).all(|i| collinear(pts, verts[i - 1], verts[i], verts[i + 1]));
     if straight {
         let along = (pn - p0).normalized();
-        if cyls.iter().all(|(c, _)| {
-            along.is_some_and(|d| d.dot(c.axis).abs() >= 1.0 - 1e-9) && on(c, p0) && on(c, pn)
+        if revs.iter().all(|r| {
+            r.tan == 0.0
+                && along.is_some_and(|d| d.dot(r.axis).abs() >= 1.0 - 1e-9)
+                && r.contains(p0, tol)
+                && r.contains(pn, tol)
         }) {
             return Ok(vec![Edge {
                 verts: vec![first, last],
@@ -376,33 +559,46 @@ fn classify(
         }
         return Err(group);
     }
-    // Cercle : un cylindre contre un plan perpendiculaire à son axe.
+    // Cercle : une surface de révolution contre un plan perpendiculaire à son axe, ou
+    // deux surfaces de révolution coaxiales (cylindre et cône d'un chanfrein ou d'un fond
+    // de perçage).
     let plane = [fa.surface, fb.surface].iter().find_map(|s| match s {
         Surface::Plane(n) => Some(*n),
-        Surface::Cylinder(..) => None,
+        Surface::Cylinder(..) | Surface::Cone(..) => None,
     });
-    if !plane.is_some_and(|n| cyls.len() == 1 && n.dot(cyl.axis).abs() >= 1.0 - 1e-9) {
-        return Err(group);
-    }
-    if verts.len() < 3 || !on(&cyl, p0) || !on(&cyl, pn) {
-        return Err(group);
-    }
-    if verts
-        .iter()
-        .any(|&v| radial_distance(&cyl, pts[v as usize]) > cyl.radius + tol)
+    let pair = match (revs.as_slice(), plane) {
+        ([_], Some(n)) => n.dot(rev.axis).abs() >= 1.0 - 1e-9,
+        ([a, b], None) => a.coaxial(b, tol),
+        _ => false,
+    };
+    if !pair
+        || verts.len() < 3
+        || revs
+            .iter()
+            .any(|r| !r.contains(p0, tol) || !r.contains(pn, tol))
     {
         return Err(group);
     }
-    let center = cyl.origin + cyl.axis * (p0 - cyl.origin).dot(cyl.axis);
+    let h0 = rev.height(p0);
+    let radius = rev.radius_at(p0);
+    if radius <= tol
+        || verts.iter().any(|&v| {
+            let p = pts[v as usize];
+            (rev.height(p) - h0).abs() > tol || rev.axis_distance(p) > radius + tol
+        })
+    {
+        return Err(group);
+    }
+    let center = rev.origin + rev.axis * h0;
     let p1 = pts[verts[1] as usize];
-    let turn = (p0 - center).cross(p1 - center).dot(cyl.axis);
-    let normal = if turn >= 0.0 { cyl.axis } else { -cyl.axis };
+    let turn = (p0 - center).cross(p1 - center).dot(rev.axis);
+    let normal = if turn >= 0.0 { rev.axis } else { -rev.axis };
     Ok(vec![Edge {
         verts: vec![first, last],
         geom: EdgeGeom::Circle {
             center,
             normal,
-            radius: cyl.radius,
+            radius,
         },
     }])
 }
@@ -412,7 +608,8 @@ type Loops = Vec<Vec<Vec<(usize, bool)>>>;
 /// Runs already written: canonical key → (edges, directed reference segment).
 type Runs = BTreeMap<(u32, u32), (Vec<usize>, (u32, u32))>;
 
-/// Edges and oriented loops of `faces`; `Err(group)` names a cylinder group to drop.
+/// Edges and oriented loops of `faces`; `Err(group)` names a cylinder or cone group to
+/// drop.
 fn edge_plan(pts: &[Point3], faces: &[Face], tol: f64) -> Result<(Vec<Edge>, Loops), usize> {
     let mut seg: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
     let mut vertex_faces: BTreeMap<u32, BTreeSet<usize>> = BTreeMap::new();
@@ -431,13 +628,13 @@ fn edge_plan(pts: &[Point3], faces: &[Face], tol: f64) -> Result<(Vec<Edge>, Loo
             }
         }
     }
-    // Un segment doit séparer exactement deux faces ; sinon, le groupe cylindrique fautif
+    // Un segment doit séparer exactement deux faces ; sinon, le groupe courbe fautif
     // retombe en facettes.
     for fs in seg.values() {
         if fs.len() != 2 || fs[0] == fs[1] {
             for &f in fs {
-                if let Surface::Cylinder(_, g) = faces[f].surface {
-                    return Err(g);
+                if let Some(r) = Revolved::of(&faces[f].surface) {
+                    return Err(r.group);
                 }
             }
         }
@@ -506,14 +703,18 @@ fn edge_plan(pts: &[Point3], faces: &[Face], tol: f64) -> Result<(Vec<Edge>, Loo
     Ok((edges, loops))
 }
 
-/// Builds the B-rep plan of planar faces `pf`, recognising cylinders (`size`: diagonal of
-/// the solid's bounding box, for tolerances).
+/// Builds the B-rep plan of planar faces `pf`, recognising cylinders and cones (`size`:
+/// diagonal of the solid's bounding box, for tolerances).
 pub(crate) fn plan(pf: &PolyFaces, size: f64) -> Plan {
     let tol = 1e-7 * size.max(1.0);
     let groups = curved_groups(pf);
-    let mut live: Vec<Option<Cylinder>> = groups
+    let mut live: Vec<Option<Surface>> = groups
         .iter()
-        .map(|g| fit_cylinder(pf, g, tol, size))
+        .enumerate()
+        .map(|(gi, g)| match fit_cylinder(pf, g, tol, size) {
+            Some(c) => Some(Surface::Cylinder(c, gi)),
+            None => fit_cone(pf, g, tol, size).map(|k| Surface::Cone(k, gi)),
+        })
         .collect();
     let mut merged: Vec<Option<Vec<Vec<u32>>>> = groups
         .iter()
@@ -547,7 +748,7 @@ pub(crate) fn plan(pf: &PolyFaces, size: f64) -> Plan {
                         && let (Some(c), Some(l)) = (live[gi], merged[gi].as_ref())
                     {
                         faces.push(Face {
-                            surface: Surface::Cylinder(c, gi),
+                            surface: c,
                             loops: l.clone(),
                         });
                     }
