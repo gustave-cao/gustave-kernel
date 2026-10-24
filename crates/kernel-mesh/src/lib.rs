@@ -19,12 +19,14 @@
 mod blend;
 mod csg;
 mod mass;
+mod path;
 mod shell;
 mod sweep;
 mod thread;
 mod triangulate;
 
 pub use mass::mass_properties;
+pub use path::PathSweepParams;
 pub use thread::{
     ChamferRing, HelicalSweep, ProfilePoint, axial_section, chamfer_ring, helical_sweep,
     point_in_solid, segments_per_turn,
@@ -164,6 +166,32 @@ impl MeshKernel {
     /// Current options.
     pub fn options(&self) -> &MeshKernelOptions {
         &self.options
+    }
+
+    /// Sweeps `profile` along a sampled path (rotation-minimizing frame): see
+    /// [`PathSweepParams`]. Faces are named like an extrusion (`StartCap`, `EndCap`,
+    /// `Side` of each profile segment).
+    pub fn sweep_path(
+        &self,
+        profile: &Profile,
+        params: &PathSweepParams,
+    ) -> KResult<Op<MeshSolid>> {
+        let (mesh, history) = path::sweep_path(profile, params, self.options.chordal_tolerance)?;
+        Ok(Op {
+            shape: MeshSolid::new_unchecked(mesh),
+            history,
+        })
+    }
+
+    /// Lofts (ruled faces) between `sections`, in order: each section is a profile with
+    /// one outer loop and no hole. Faces: `StartCap`, `EndCap`, `Side { 0, i + 1 }`
+    /// between sections `i` and `i + 1`.
+    pub fn loft(&self, sections: &[Profile], feature: &str) -> KResult<Op<MeshSolid>> {
+        let (mesh, history) = path::loft(sections, feature, self.options.chordal_tolerance)?;
+        Ok(Op {
+            shape: MeshSolid::new_unchecked(mesh),
+            history,
+        })
     }
 
     fn csg_tolerances(&self) -> csg::CsgTolerances {
