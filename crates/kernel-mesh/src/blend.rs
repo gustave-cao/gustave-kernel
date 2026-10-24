@@ -684,6 +684,76 @@ fn check_extent(
             }
         }
     }
+    check_overlaps(ctx, segs, live, names, what, tol)
+}
+
+/// Blends of separate edge groups must not overlap on a face they share: the tangent
+/// line of one must stay out of the strip covered by the other (e.g. two opposite
+/// vertical edges of a 40 mm wide plate with a 30 mm radius would make a "lens" instead
+/// of a rounded plate — review R-007). Segments connected through shared vertices
+/// (a chain, a box corner) meet by construction and are not compared.
+fn check_overlaps(
+    ctx: &Ctx,
+    segs: &[Seg],
+    live: &[usize],
+    names: &[EdgeId],
+    what: &str,
+    tol: f64,
+) -> KResult<()> {
+    // Composantes connexes des segments vivants (sommets partagés), par union-find.
+    let mut group: Vec<usize> = (0..live.len()).collect();
+    fn root(g: &mut [usize], mut i: usize) -> usize {
+        while g[i] != i {
+            g[i] = g[g[i]];
+            i = g[i];
+        }
+        i
+    }
+    for a in 0..live.len() {
+        for b in a + 1..live.len() {
+            let (sa, sb) = (&segs[live[a]], &segs[live[b]]);
+            if sa.v.iter().any(|v| sb.v.contains(v)) {
+                let (ra, rb) = (root(&mut group, a), root(&mut group, b));
+                group[ra.max(rb)] = ra.min(rb);
+            }
+        }
+    }
+    let comp: Vec<usize> = (0..live.len()).map(|k| root(&mut group, k)).collect();
+    let seg_dist = |q: Point3, s: &Seg| {
+        let d = s.p[1] - s.p[0];
+        let len2 = d.dot(d);
+        let t = if len2 > 0.0 {
+            ((q - s.p[0]).dot(d) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        q.distance(s.p[0] + d * t)
+    };
+    for (a, &i) in live.iter().enumerate() {
+        let s = &segs[i];
+        let mid = s.p[0].midpoint(s.p[1]);
+        for side in 0..2 {
+            let q = mid + s.u[side] * s.setback[side];
+            for (b, &j) in live.iter().enumerate() {
+                if comp[a] == comp[b] {
+                    continue;
+                }
+                let o = &segs[j];
+                for oside in 0..2 {
+                    if o.face[oside] != s.face[side] {
+                        continue;
+                    }
+                    if seg_dist(q, o) < o.setback[oside] - tol {
+                        return Err(KernelError::InvalidParameter(format!(
+                            "the {what} is too large for edges {} and {}: their blends \
+                             overlap on face {}",
+                            names[s.edge], names[o.edge], ctx.mesh.faces[s.face[side] as usize]
+                        )));
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 

@@ -632,3 +632,27 @@ fn mixed_convex_and_concave_edges_blend_in_two_phases() {
     assert!(faces.iter().any(|f| f.id == over), "{over} missing");
     assert!(op.history.generated.contains(&over));
 }
+
+// Revue de Poncelet, R-007 : deux congés séparés qui se recouvrent sur une même face
+// donnaient une « lentille » au lieu d'une erreur.
+#[test]
+fn separate_blends_overlapping_on_a_face_are_refused() {
+    let k = k();
+    let s = boxed(&k);
+    // The face x = A (side 1) is B = 30 wide between these two vertical edges.
+    let edges = vec![
+        edge(side("Box", 0), side("Box", 1)),
+        edge(side("Box", 1), side("Box", 2)),
+    ];
+    let err = k
+        .fillet_edges(&s, &FilletParams::new("F", edges.clone(), 16.0))
+        .expect_err("overlap");
+    assert!(
+        matches!(&err, KernelError::InvalidParameter(m) if m.contains("overlap")),
+        "{err}"
+    );
+    let ok = k
+        .fillet_edges(&s, &FilletParams::new("F", edges, 14.0))
+        .expect("fits");
+    valid(&k, &ok.shape);
+}
