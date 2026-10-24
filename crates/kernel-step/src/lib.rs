@@ -5,7 +5,9 @@
 //!   parameters), with resource [`Limits`]; never panics on malformed input.
 //! - [`write_step`]: polyhedral solids (closed meshes) as `MANIFOLD_SOLID_BREP` with
 //!   planar `ADVANCED_FACE`s rebuilt from coplanar triangles of a same named face, or as
-//!   `FACETED_BREP`; product structure, millimetre units, uncertainty, colours, assembly
+//!   `FACETED_BREP`; optionally (`ExportOptions::analytic_surfaces`) curved faces
+//!   recognised as cylinders become `CYLINDRICAL_SURFACE`s bounded by circles and
+//!   lines; product structure, millimetre units, uncertainty, colours, assembly
 //!   of several solids; AP214 or AP242 header.
 //! - [`read_step`] / [`import`]: B-rep solids (`MANIFOLD_SOLID_BREP`, `FACETED_BREP`,
 //!   `BREP_WITH_VOIDS`) to closed meshes. Planar faces are triangulated exactly;
@@ -19,6 +21,7 @@
 //! Implemented from public knowledge of the format and of the freely distributed
 //! EXPRESS schemas; no text of the standard and no code of other implementations.
 
+mod analytic;
 mod error;
 mod export;
 pub mod geom;

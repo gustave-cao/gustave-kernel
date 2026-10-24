@@ -95,6 +95,11 @@ pub struct ExportOptions {
     pub time_stamp: Option<String>,
     /// Length uncertainty written in the representation context (mm).
     pub uncertainty: f64,
+    /// Advanced B-reps only: write the curved faces recognised as cylinders (holes,
+    /// extruded circles and arcs, fillets of straight edges) as `CYLINDRICAL_SURFACE`
+    /// bounded by `CIRCLE` and `LINE` edges instead of facets (ADR-0022). Off by default
+    /// so that existing outputs stay byte for byte identical.
+    pub analytic_surfaces: bool,
 }
 
 impl Default for ExportOptions {
@@ -110,6 +115,7 @@ impl Default for ExportOptions {
             originating_system: "Gustave".into(),
             time_stamp: None,
             uncertainty: 1e-7,
+            analytic_surfaces: false,
         }
     }
 }
@@ -138,6 +144,11 @@ pub struct ExportStats {
     pub vertices: usize,
     /// Entity instances in the file.
     pub instances: u64,
+    /// Faces written as `CYLINDRICAL_SURFACE` ([`ExportOptions::analytic_surfaces`]).
+    pub cylindrical_faces: usize,
+    /// Curved surfaces of the model (connected facets of a same named face that are not
+    /// coplanar) written as planar facets: the file approximates them.
+    pub faceted_curved: usize,
 }
 
 /// A planar polygonal face: loops of vertex indices, the first one outer (counter-
@@ -626,6 +637,10 @@ impl Emitter {
     /// Writes the B-rep of one solid; returns its id.
     fn solid(&mut self, name: &str, mesh: &Mesh, opts: &ExportOptions) -> StepResult<u64> {
         let pf = planar_faces(mesh, opts.merge_faces)?;
+        if opts.analytic_surfaces && opts.brep == BrepKind::Advanced {
+            return Ok(self.solid_analytic(name, &pf));
+        }
+        self.stats.faceted_curved += crate::analytic::curved_groups(&pf).len();
         let pos = &pf.positions;
         let mut cps: HashMap<u32, u64> = HashMap::new();
         let mut vps: HashMap<u32, u64> = HashMap::new();
@@ -748,6 +763,125 @@ impl Emitter {
         self.stats.edges += edges.len();
         self.stats.vertices += vps.len().max(cps.len());
         Ok(self.w.add(kind, vec![p::s(name), p::id(shell)]))
+    }
+
+    /// Writes the B-rep of one solid with analytic surfaces (planes and recognised
+    /// cylinders, [`crate::analytic`]); returns its id.
+    fn solid_analytic(&mut self, name: &str, pf: &PolyFaces) -> u64 {
+        use crate::analytic::{EdgeGeom, Surface};
+        let pos = &pf.positions;
+        let bbox = kernel_api::gustave_math::BBox3::from_points(pos.iter().copied());
+        let size = (bbox.max - bbox.min).length().max(1e-9);
+        let plan = crate::analytic::plan(pf, size);
+        let mut vps: HashMap<u32, u64> = HashMap::new();
+        let mut vertex = |v: u32, me: &mut Self| -> u64 {
+            if let Some(&id) = vps.get(&v) {
+                return id;
+            }
+            let c = me.point(pos[v as usize]);
+            let id = me.w.add("VERTEX_POINT", vec![p::s(""), p::id(c)]);
+            vps.insert(v, id);
+            id
+        };
+        let mut edge_ids = Vec::with_capacity(plan.edges.len());
+        for e in &plan.edges {
+            let (a, b) = (e.verts[0], e.verts[e.verts.len() - 1]);
+            let va = vertex(a, self);
+            let vb = vertex(b, self);
+            let curve = match e.geom {
+                EdgeGeom::Line => {
+                    let d = pos[b as usize] - pos[a as usize];
+                    let len = d.length();
+                    let start = self.point(pos[a as usize]);
+                    let dir = self.direction(d);
+                    let vec = self.w.add("VECTOR", vec![p::s(""), p::id(dir), p::r(len)]);
+                    self.w.add("LINE", vec![p::s(""), p::id(start), p::id(vec)])
+                }
+                EdgeGeom::Circle {
+                    center,
+                    normal,
+                    radius,
+                } => {
+                    let rel = pos[a as usize] - center;
+                    let x = (rel - normal * rel.dot(normal))
+                        .normalized()
+                        .unwrap_or_else(|| normal.any_orthogonal());
+                    let pl = self.placement(center, normal, x);
+                    self.w
+                        .add("CIRCLE", vec![p::s(""), p::id(pl), p::r(radius)])
+                }
+            };
+            edge_ids.push(self.w.add(
+                "EDGE_CURVE",
+                vec![p::s(""), p::id(va), p::id(vb), p::id(curve), p::b(true)],
+            ));
+        }
+        let mut face_ids = Vec::with_capacity(plan.faces.len());
+        for (f, loops) in plan.faces.iter().zip(&plan.loops) {
+            let planar = matches!(f.surface, Surface::Plane(_));
+            let mut bounds = Vec::with_capacity(loops.len());
+            for (li, lp) in loops.iter().enumerate() {
+                let oes: Vec<u64> = lp
+                    .iter()
+                    .map(|&(e, forward)| {
+                        self.w.add(
+                            "ORIENTED_EDGE",
+                            vec![
+                                p::s(""),
+                                Param::Derived,
+                                Param::Derived,
+                                p::id(edge_ids[e]),
+                                p::b(forward),
+                            ],
+                        )
+                    })
+                    .collect();
+                let el = self.w.add("EDGE_LOOP", vec![p::s(""), p::ids(&oes)]);
+                let kind = if planar && li == 0 {
+                    "FACE_OUTER_BOUND"
+                } else {
+                    "FACE_BOUND"
+                };
+                bounds.push(self.w.add(kind, vec![p::s(""), p::id(el), p::b(true)]));
+            }
+            let (surface, same_sense) = match f.surface {
+                Surface::Plane(n) => {
+                    let outer = &f.loops[0];
+                    let origin = pos[outer[0] as usize];
+                    let along = pos[outer[1 % outer.len()] as usize] - origin;
+                    let x = (along - n * along.dot(n))
+                        .normalized()
+                        .unwrap_or_else(|| n.any_orthogonal());
+                    let pl = self.placement(origin, n, x);
+                    (self.w.add("PLANE", vec![p::s(""), p::id(pl)]), true)
+                }
+                Surface::Cylinder(c, _) => {
+                    let pl = self.placement(c.origin, c.axis, c.axis.any_orthogonal());
+                    self.stats.cylindrical_faces += 1;
+                    (
+                        self.w.add(
+                            "CYLINDRICAL_SURFACE",
+                            vec![p::s(""), p::id(pl), p::r(c.radius)],
+                        ),
+                        c.outward,
+                    )
+                }
+            };
+            face_ids.push(self.w.add(
+                "ADVANCED_FACE",
+                vec![p::s(""), p::ids(&bounds), p::id(surface), p::b(same_sense)],
+            ));
+        }
+        let shell = self
+            .w
+            .add("CLOSED_SHELL", vec![p::s(""), p::ids(&face_ids)]);
+        self.stats.solids += 1;
+        self.stats.faces += face_ids.len();
+        self.stats.edges += plan.edges.len();
+        self.stats.vertices += vps.len();
+        self.stats.faceted_curved += plan.faceted_curved;
+        self.w
+            .add("MANIFOLD_SOLID_BREP", vec![p::s(name), p::id(shell)])
     }
 }
 
