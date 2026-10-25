@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88" # zip 9 (RUSTSEC-2026-0367..0369) exige Rust 1.88
 license = "Apache-2.0"
-repository = "https://github.com/gustave-cad/gustave-kernel"
+repository = "https://github.com/gustave-cao/gustave-kernel"
 authors = ["Gustave contributors"]
 
 [workspace.dependencies]
