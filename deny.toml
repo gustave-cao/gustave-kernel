@@ -42,6 +42,12 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
+# Dépôts extraits (scripts/split-repos.sh puis scripts/convert-deps.sh) : les crates
+# partagées (gustave-core, gustave-kernel, gustave-ui…) y sont des dépendances Git
+# étiquetées vers l'organisation de la suite, tant qu'elles ne sont pas sur un registre.
+[sources.allow-org]
+github = ["gustave-cao"]
+
 [advisories]
 yanked = "warn"
 # Paquets « non maintenus » (pas des failles) tirés par accesskit_unix (lecteurs d'écran
