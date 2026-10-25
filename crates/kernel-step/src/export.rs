@@ -773,10 +773,11 @@ impl Emitter {
     /// cylinders, [`crate::analytic`]); returns its id.
     fn solid_analytic(&mut self, name: &str, pf: &PolyFaces) -> u64 {
         use crate::analytic::{EdgeGeom, Surface};
-        let pos = &pf.positions;
-        let bbox = kernel_api::gustave_math::BBox3::from_points(pos.iter().copied());
+        let bbox = kernel_api::gustave_math::BBox3::from_points(pf.positions.iter().copied());
         let size = (bbox.max - bbox.min).length().max(1e-9);
         let plan = crate::analytic::plan(pf, size);
+        // Positions du plan : sommets de coupe des cylindres posés sur leur cercle.
+        let pos = &plan.positions;
         let mut vps: HashMap<u32, u64> = HashMap::new();
         let mut vertex = |v: u32, me: &mut Self| -> u64 {
             if let Some(&id) = vps.get(&v) {

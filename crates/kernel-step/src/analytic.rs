@@ -24,6 +24,15 @@
 //! exact. Deux surfaces de révolution coaxiales se bordent donc par un cercle, comme une
 //! surface de révolution et un plan perpendiculaire à son axe.
 //!
+//! Un trou qui débouche dans une paroi parallèle à son axe (paroi de poche, revue doc 19
+//! lot F) : la paroi coupe des facettes entre deux sommets du polygone, et les sommets de
+//! coupe sont sur des cordes, à l'intérieur du cercle. Le cercle est alors ajusté sur les
+//! autres sommets, et chaque sommet de coupe est déplacé sur le cercle exact le long de la
+//! paroi (intersection de la paroi et du plan perpendiculaire à l'axe) : il reste sur la
+//! paroi et sur les faces planes perpendiculaires à l'axe qui le touchent, et devient le
+//! vrai point d'intersection paroi / cylindre. Les positions déplacées sont dans
+//! [`Plan::positions`] ; un groupe qui retombe en facettes garde ses sommets d'origine.
+//!
 //! Les tores et sphères restent en facettes (plan dans l'ADR-0022) ; ils sont comptés dans
 //! [`Plan::faceted_curved`] pour avertir l'utilisateur.
 
@@ -158,7 +167,20 @@ pub(crate) struct Plan {
     /// Curved surfaces (connected facets of a same face name that are not coplanar) left
     /// as facets.
     pub faceted_curved: usize,
+    /// Vertex positions to write: those of the solid, with the cut vertices of the
+    /// recognised cylinders moved onto their circle.
+    pub positions: Vec<Point3>,
 }
+
+/// Faces touching each vertex, and the faces of every curved group (a coaxial surface of
+/// revolution bounding a hole is not a wall).
+struct VertexFaces {
+    faces: BTreeMap<u32, Vec<usize>>,
+    curved: BTreeSet<usize>,
+}
+
+/// Moves of cut vertices onto a cylinder: (vertex, new position).
+type Snaps = Vec<(u32, Point3)>;
 
 struct Dsu(Vec<usize>);
 
@@ -251,8 +273,16 @@ fn solve3(mut m: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
-/// Cylinder through every vertex of the faces `group`, if there is one.
-fn fit_cylinder(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<Cylinder> {
+/// Cylinder through every vertex of the faces `group`, if there is one; otherwise a
+/// cylinder through the vertices that only touch the group and planes perpendicular to
+/// its axis, the others (cut by a wall parallel to the axis) being moved onto it.
+fn fit_cylinder(
+    pf: &PolyFaces,
+    vf: &VertexFaces,
+    group: &[usize],
+    tol: f64,
+    size: f64,
+) -> Option<(Cylinder, Snaps)> {
     let pts = &pf.positions;
     let n0 = pf.faces[group[0]].normal;
     let mut best = (0.0, Vec3::ZERO);
@@ -273,15 +303,95 @@ fn fit_cylinder(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<
         return None;
     }
     let verts: Vec<u32> = group_vertices(pf, group).into_iter().collect();
-    let (origin, radius) = fit_circle(pts, &verts, axis, tol, size)?;
+    let (origin, radius, snaps) = match fit_circle(pts, &verts, axis, tol, size) {
+        Some((o, r)) => (o, r, Vec::new()),
+        None => fit_cut_circle(pf, vf, group, &verts, axis, tol, size)?,
+    };
     // Les normales regardent toutes l'axe ou s'en détournent toutes.
     let outward = normal_sense(pf, group, origin, axis, 0.5)?;
-    Some(Cylinder {
-        origin,
-        axis,
-        radius,
-        outward,
-    })
+    Some((
+        Cylinder {
+            origin,
+            axis,
+            radius,
+            outward,
+        },
+        snaps,
+    ))
+}
+
+/// Circle of a hole cut by a wall parallel to its axis (revue doc 19, lot F): fitted on
+/// the vertices touching only the group and planes perpendicular to `axis`; every other
+/// vertex touches one wall plane parallel to the axis, lies inside the circle, and is
+/// moved onto it along the wall.
+fn fit_cut_circle(
+    pf: &PolyFaces,
+    vf: &VertexFaces,
+    group: &[usize],
+    verts: &[u32],
+    axis: Vec3,
+    tol: f64,
+    size: f64,
+) -> Option<(Point3, f64, Snaps)> {
+    let pts = &pf.positions;
+    let parallel = |n: Vec3| n.dot(axis).abs() >= 1.0 - 1e-9;
+    // Normale de la paroi touchée par un sommet (`None` : aucune ; `Some(None)` : paroi
+    // inutilisable — oblique, ou deux parois différentes).
+    let wall = |v: u32| -> Option<Option<Vec3>> {
+        let mut w: Option<Vec3> = None;
+        for &f in vf.faces.get(&v)? {
+            if group.contains(&f) || vf.curved.contains(&f) || parallel(pf.faces[f].normal) {
+                continue;
+            }
+            let n = pf.faces[f].normal;
+            if n.dot(axis).abs() > 1e-9 {
+                return Some(None);
+            }
+            match w {
+                Some(m) if m.dot(n) < 1.0 - 1e-9 => return Some(None),
+                _ => w = Some(n),
+            }
+        }
+        w.map(Some)
+    };
+    let mut on = Vec::new();
+    let mut cut = Vec::new();
+    for &v in verts {
+        match wall(v) {
+            None => on.push(v),
+            Some(Some(n)) => cut.push((v, n)),
+            Some(None) => return None,
+        }
+    }
+    if cut.is_empty() || on.len() < 3 {
+        return None;
+    }
+    let (origin, radius) = fit_circle(pts, &on, axis, tol, size)?;
+    let mut snaps = Vec::with_capacity(cut.len());
+    for (v, n) in cut {
+        let p = pts[v as usize];
+        let rel = p - origin;
+        let q = rel - axis * rel.dot(axis);
+        let d = n.cross(axis).normalized()?;
+        // |q + t d| = r, le plus petit déplacement ; le sommet est sur une corde, donc à
+        // l'intérieur du cercle, et le déplacement reste petit devant le rayon.
+        let b = q.dot(d);
+        let disc = b * b - (q.length_squared() - radius * radius);
+        if q.length() > radius + tol || disc < 0.0 {
+            return None;
+        }
+        let root = disc.sqrt();
+        let t = if (-b + root).abs() <= (-b - root).abs() {
+            -b + root
+        } else {
+            -b - root
+        };
+        if t.abs() > 0.25 * radius {
+            return None;
+        }
+        snaps.push((v, p + d * t));
+    }
+    Some((origin, radius, snaps))
 }
 
 fn group_vertices(pf: &PolyFaces, group: &[usize]) -> BTreeSet<u32> {
@@ -708,11 +818,27 @@ fn edge_plan(pts: &[Point3], faces: &[Face], tol: f64) -> Result<(Vec<Edge>, Loo
 pub(crate) fn plan(pf: &PolyFaces, size: f64) -> Plan {
     let tol = 1e-7 * size.max(1.0);
     let groups = curved_groups(pf);
+    let mut vf = VertexFaces {
+        faces: BTreeMap::new(),
+        curved: groups.iter().flatten().copied().collect(),
+    };
+    for (fi, f) in pf.faces.iter().enumerate() {
+        for &v in f.loops.iter().flatten() {
+            let list = vf.faces.entry(v).or_default();
+            if list.last() != Some(&fi) {
+                list.push(fi);
+            }
+        }
+    }
+    let mut snaps: Vec<Snaps> = vec![Vec::new(); groups.len()];
     let mut live: Vec<Option<Surface>> = groups
         .iter()
         .enumerate()
-        .map(|(gi, g)| match fit_cylinder(pf, g, tol, size) {
-            Some(c) => Some(Surface::Cylinder(c, gi)),
+        .map(|(gi, g)| match fit_cylinder(pf, &vf, g, tol, size) {
+            Some((c, moved)) => {
+                snaps[gi] = moved;
+                Some(Surface::Cylinder(c, gi))
+            }
             None => fit_cone(pf, g, tol, size).map(|k| Surface::Cone(k, gi)),
         })
         .collect();
@@ -755,7 +881,16 @@ pub(crate) fn plan(pf: &PolyFaces, size: f64) -> Plan {
                 }
             }
         }
-        match edge_plan(&pf.positions, &faces, tol) {
+        // Sommets de coupe des cylindres retenus, posés sur leur cercle.
+        let mut positions = pf.positions.clone();
+        for (gi, moved) in snaps.iter().enumerate() {
+            if live[gi].is_some() {
+                for &(v, p) in moved {
+                    positions[v as usize] = p;
+                }
+            }
+        }
+        match edge_plan(&positions, &faces, tol) {
             Ok((edges, loops)) => {
                 let faceted_curved = live.iter().filter(|c| c.is_none()).count();
                 return Plan {
@@ -763,6 +898,7 @@ pub(crate) fn plan(pf: &PolyFaces, size: f64) -> Plan {
                     edges,
                     loops,
                     faceted_curved,
+                    positions,
                 };
             }
             Err(g) => {
