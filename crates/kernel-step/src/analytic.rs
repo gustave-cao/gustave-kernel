@@ -305,7 +305,8 @@ fn fit_cylinder(
     let verts: Vec<u32> = group_vertices(pf, group).into_iter().collect();
     let (origin, radius, snaps) = match fit_circle(pts, &verts, axis, tol, size) {
         Some((o, r)) => (o, r, Vec::new()),
-        None => fit_cut_circle(pf, vf, group, &verts, axis, tol, size)?,
+        None => fit_cut_circle(pf, vf, group, &verts, axis, tol, size)
+            .or_else(|| fit_offset_circle(pf, vf, group, &verts, axis, tol, size))?,
     };
     // Les normales regardent toutes l'axe ou s'en détournent toutes.
     let outward = normal_sense(pf, group, origin, axis, 0.5)?;
@@ -390,6 +391,117 @@ fn fit_cut_circle(
             return None;
         }
         snaps.push((v, p + d * t));
+    }
+    Some((origin, radius, snaps))
+}
+
+/// Largest gap, relative to the radius, between the circle of the inner vertices of an
+/// offset round and the walls tangent to it ([`fit_offset_circle`]): the sag of facets
+/// 23° apart, far coarser than any chordal tolerance in use.
+const OFFSET_ROUND_GAP: f64 = 0.02;
+
+/// Round offset by a shell (revue doc 19, lot H3, R-1604): every facet of a faceted round
+/// moved inwards by the wall thickness `t`. Its inner vertices lie on a circle smaller by
+/// `t (1 / cos(θ/2) − 1)` (θ: angle between facets) than the exact offset cylinder,
+/// and its end vertices on the offset walls, which the exact cylinder touches. The
+/// cylinder is taken tangent to those walls (they must agree, `tol`); the inner vertices
+/// are moved radially onto it (less than [`OFFSET_ROUND_GAP`] of the radius, within the
+/// planes perpendicular to the axis they touch), the end vertices along their wall to the
+/// tangent point. A vertex touching two different walls leaves the group faceted. A
+/// vertex shared with another curved group is moved too: [`plan`] keeps the move only
+/// if that group is recognised as well.
+///
+/// A wall may be oblique to the axis: the flat strips of a chamfer, along a level of a
+/// cone ([`fit_cone`], the chamfer of a faceted round) or above a round. Only its trace
+/// in the plane of the vertex (perpendicular to the axis) counts: the end vertices move
+/// along that trace, so they stay on the wall.
+///
+/// Conception (français) : la coque d'un congé facetté (polygone inscrit dans le cercle
+/// R) donne un polygone inscrit dans le cercle R − t / cos(θ/2), alors que les parois
+/// décalées restent à R − t de l'axe, tangentes au vrai cylindre décalé. On écrit ce vrai
+/// cylindre (rayon R − t, celui que l'utilisateur attend : 3 mm pour un congé de 5 mm et
+/// une coque de 2 mm) et on y pose les sommets ; le déplacement reste sous la flèche des
+/// facettes.
+#[allow(clippy::too_many_arguments)]
+fn fit_offset_circle(
+    pf: &PolyFaces,
+    vf: &VertexFaces,
+    group: &[usize],
+    verts: &[u32],
+    axis: Vec3,
+    tol: f64,
+    size: f64,
+) -> Option<(Point3, f64, Snaps)> {
+    let pts = &pf.positions;
+    let parallel = |n: Vec3| n.dot(axis).abs() >= 1.0 - 1e-9;
+    let mut on = Vec::new();
+    let mut cut: Vec<(u32, Vec3)> = Vec::new();
+    for &v in verts {
+        let mut wall: Option<Vec3> = None;
+        for &f in vf.faces.get(&v)? {
+            // Une autre surface courbe (le cône du chanfrein au-dessus d'un congé décalé)
+            // déplace le sommet de la même façon si elle est reconnue ; sinon `plan`
+            // remet ce groupe en facettes (aucun sommet ne quitte une face plane).
+            if group.contains(&f) || vf.curved.contains(&f) || parallel(pf.faces[f].normal) {
+                continue;
+            }
+            let n = pf.faces[f].normal;
+            // Paroi oblique (bande de chanfrein) : sa trace dans le plan du niveau.
+            let n = if n.dot(axis).abs() <= 1e-9 {
+                n
+            } else {
+                (n - axis * n.dot(axis)).normalized()?
+            };
+            match wall {
+                Some(m) if m.dot(n) < 1.0 - 1e-9 => return None,
+                _ => wall = Some(n),
+            }
+        }
+        match wall {
+            None => on.push(v),
+            Some(n) => cut.push((v, n)),
+        }
+    }
+    if cut.is_empty() || on.len() < 3 {
+        return None;
+    }
+    let (origin, inner) = fit_circle(pts, &on, axis, tol, size)?;
+    let radial = |p: Point3| {
+        let rel = p - origin;
+        rel - axis * rel.dot(axis)
+    };
+    // Rayon : distance de l'axe aux parois, la même pour toutes.
+    let mut radius: Option<f64> = None;
+    for &(v, n) in &cut {
+        let d = radial(pts[v as usize]).dot(n).abs();
+        match radius {
+            Some(r) if (r - d).abs() > tol => return None,
+            Some(_) => {}
+            None => radius = Some(d),
+        }
+    }
+    let radius = radius?;
+    let gap = radius - inner;
+    if gap < -tol || gap > OFFSET_ROUND_GAP * radius {
+        return None;
+    }
+    let mut snaps = Vec::with_capacity(verts.len());
+    for &v in &on {
+        let p = pts[v as usize];
+        let q = radial(p);
+        let u = q.normalized()?;
+        snaps.push((v, p + (u * radius - q)));
+    }
+    for (v, n) in cut {
+        let p = pts[v as usize];
+        let q = radial(p);
+        let side = if q.dot(n) >= 0.0 { n } else { n * -1.0 };
+        let delta = side * radius - q;
+        // Le déplacement reste dans la paroi (le point de contact est sur elle) et petit.
+        if delta.dot(n).abs() > tol || delta.length() > 0.25 * radius {
+            return None;
+        }
+        snaps.push((v, p + delta));
     }
     Some((origin, radius, snaps))
 }
@@ -494,7 +606,13 @@ fn normal_sense(
 /// Cone through every vertex of the faces `group`, if there is one: the facet normals
 /// make a same angle with the axis, and the vertices form two coaxial circles of
 /// different radii (or one circle and the apex).
-fn fit_cone(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<Cone> {
+fn fit_cone(
+    pf: &PolyFaces,
+    vf: &VertexFaces,
+    group: &[usize],
+    tol: f64,
+    size: f64,
+) -> Option<(Cone, Snaps)> {
     let pts = &pf.positions;
     let normals: Vec<Vec3> = group.iter().map(|&f| pf.faces[f].normal).collect();
     // Les pointes des normales sont sur un cercle de la sphère unité : l'axe est la
@@ -542,11 +660,21 @@ fn fit_cone(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<Cone
         return None;
     }
     let mut circles: Vec<(Point3, f64)> = Vec::with_capacity(2);
+    let mut snaps = Snaps::new();
     for l in &levels {
         match l.len() {
             1 => circles.push((pts[l[0] as usize], 0.0)),
             2 => return None,
-            _ => circles.push(fit_circle(pts, l, axis, tol, size)?),
+            _ => match fit_circle(pts, l, axis, tol, size) {
+                Some(c) => circles.push(c),
+                // Chanfrein d'un congé facetté : niveau décalé, bordé par les bandes
+                // planes du chanfrein (R-1604).
+                None => {
+                    let (o, r, moved) = fit_offset_circle(pf, vf, group, l, axis, tol, size)?;
+                    circles.push((o, r));
+                    snaps.extend(moved);
+                }
+            },
         }
     }
     let ((c0, r0), (c1, r1)) = (circles[0], circles[1]);
@@ -563,13 +691,16 @@ fn fit_cone(pf: &PolyFaces, group: &[usize], tol: f64, size: f64) -> Option<Cone
     };
     let tan = (radius - small) / h.abs();
     let outward = normal_sense(pf, group, origin, axis, 1e-3)?;
-    Some(Cone {
-        origin,
-        axis,
-        radius,
-        tan,
-        outward,
-    })
+    Some((
+        Cone {
+            origin,
+            axis,
+            radius,
+            tan,
+            outward,
+        },
+        snaps,
+    ))
 }
 
 /// Boundary loops of the union of the faces `group` (segments used in both directions
@@ -650,17 +781,27 @@ fn classify(
     let group = rev.group;
     let (first, last) = (verts[0], verts[verts.len() - 1]);
     let (p0, pn) = (pts[first as usize], pts[last as usize]);
-    // Génératrice : parcours droit parallèle à l'axe, sur le(s) cylindre(s). Les
-    // génératrices de cône (cône coupé par un plan axial) restent en facettes.
+    // Génératrice : parcours droit parallèle à l'axe, sur le(s) cylindre(s), ou, sur un
+    // cône, droit dans un plan axial et passant par la pointe (chanfrein d'un coin
+    // arrondi bordé par les bandes planes du chanfrein, revue doc 19, lot H3, R-1604) :
+    // extrémités et milieu sur le cône.
     let straight = first != last
         && (1..verts.len() - 1).all(|i| collinear(pts, verts[i - 1], verts[i], verts[i + 1]));
     if straight {
         let along = (pn - p0).normalized();
+        let generatrix = |r: &Revolved, d: Vec3| {
+            if r.tan == 0.0 {
+                return d.dot(r.axis).abs() >= 1.0 - 1e-9;
+            }
+            let rel = p0 - r.origin;
+            let Some(radial) = (rel - r.axis * rel.dot(r.axis)).normalized() else {
+                return false;
+            };
+            let mid = p0 + (pn - p0) * 0.5;
+            d.dot(r.axis.cross(radial)).abs() <= 1e-9 && r.contains(mid, tol)
+        };
         if revs.iter().all(|r| {
-            r.tan == 0.0
-                && along.is_some_and(|d| d.dot(r.axis).abs() >= 1.0 - 1e-9)
-                && r.contains(p0, tol)
-                && r.contains(pn, tol)
+            along.is_some_and(|d| generatrix(r, d)) && r.contains(p0, tol) && r.contains(pn, tol)
         }) {
             return Ok(vec![Edge {
                 verts: vec![first, last],
@@ -839,7 +980,10 @@ pub(crate) fn plan(pf: &PolyFaces, size: f64) -> Plan {
                 snaps[gi] = moved;
                 Some(Surface::Cylinder(c, gi))
             }
-            None => fit_cone(pf, g, tol, size).map(|k| Surface::Cone(k, gi)),
+            None => fit_cone(pf, &vf, g, tol, size).map(|(k, moved)| {
+                snaps[gi] = moved;
+                Surface::Cone(k, gi)
+            }),
         })
         .collect();
     let mut merged: Vec<Option<Vec<Vec<u32>>>> = groups
@@ -880,6 +1024,28 @@ pub(crate) fn plan(pf: &PolyFaces, size: f64) -> Plan {
                     }
                 }
             }
+        }
+        // Un sommet déplacé reste sur toute face plane écrite (paroi, plan perpendiculaire à
+        // l'axe, facette d'une surface non reconnue) ; sinon le groupe qui le déplace
+        // retombe en facettes (revue doc 19, lot H3, R-1604).
+        let stray = snaps.iter().enumerate().find_map(|(gi, moved)| {
+            live[gi]?;
+            moved
+                .iter()
+                .any(|&(v, p)| {
+                    let delta = p - pf.positions[v as usize];
+                    vf.faces.get(&v).is_some_and(|fs| {
+                        fs.iter().any(|&f| {
+                            owner[f].is_none() && pf.faces[f].normal.dot(delta).abs() > tol
+                        })
+                    })
+                })
+                .then_some(gi)
+        });
+        if let Some(gi) = stray {
+            live[gi] = None;
+            merged[gi] = None;
+            continue;
         }
         // Sommets de coupe des cylindres retenus, posés sur leur cercle.
         let mut positions = pf.positions.clone();
