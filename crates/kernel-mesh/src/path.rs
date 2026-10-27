@@ -9,19 +9,22 @@
 //!   un anneau de points du profil ; anneaux reliés en quadrilatères, bouchons
 //!   triangulés aux deux bouts (pas de bouchon pour un chemin fermé). Un coude trop
 //!   serré pour la taille du profil (anneaux qui se croisent) est refusé.
-//! - **Lissage** : chaque section (contour extérieur sans trou) est rééchantillonnée au
-//!   même nombre de points, à abscisse curviligne régulière ; le départ de chaque
-//!   section est choisi au plus près de la précédente (rotation d'indices qui minimise
-//!   la somme des carrés des écarts) et le sens est aligné ; sections voisines reliées
-//!   par des faces réglées. Une face latérale par intervalle entre sections.
+//! - **Lissage** (R-1801) : chaque section (contour extérieur sans trou) garde ses
+//!   sommets exacts (coins, raccords ligne/arc) et reçoit un paramètre dans [0, 1) :
+//!   segment à segment quand toutes les sections ont le même nombre de segments, à
+//!   abscisse curviligne sinon. Le sens est aligné et le départ de chaque section est
+//!   choisi au plus près de la précédente (somme des carrés des écarts). Les anneaux
+//!   sont échantillonnés à la réunion des paramètres de toutes les sections, puis reliés
+//!   par des faces réglées, subdivisées par des anneaux intermédiaires pour que chaque
+//!   quadrilatère (gauche) se plie peu. Une face latérale par intervalle entre sections.
 //!
 //! Noms des faces : `StartCap`, `EndCap` ; balayage : `Side { loop, segment }` du
 //! segment de profil (comme une extrusion) ; lissage : `Side { 0, i + 1 }` pour
 //! l'intervalle `i`.
 
-use crate::triangulate::{TriangulationError, triangulate};
+use crate::triangulate::{TriangulationError, triangulate_with_tolerance};
 use kernel_api::gustave_math::{Point2, Point3, Vec3};
-use kernel_api::{FaceRole, KResult, KernelError, Mesh, Profile, TopoHistory, TopoId};
+use kernel_api::{FaceRole, KResult, KernelError, LoopPolygon, Mesh, Profile, TopoHistory, TopoId};
 use std::collections::HashMap;
 
 /// Parameters of a sweep along a path.
@@ -54,8 +57,8 @@ impl Faces {
     }
 }
 
-fn cap(outer: &[Point2], holes: &[Vec<Point2>]) -> KResult<Vec<[u32; 3]>> {
-    triangulate(outer, holes).map_err(|e| match e {
+fn cap(outer: &[Point2], holes: &[Vec<Point2>], flat_tol: f64) -> KResult<Vec<[u32; 3]>> {
+    triangulate_with_tolerance(outer, holes, flat_tol).map_err(|e| match e {
         TriangulationError::TooFewPoints => {
             KernelError::InvalidProfile("outer loop has fewer than 3 points".into())
         }
@@ -224,7 +227,7 @@ pub(crate) fn sweep_path(
     let mut face_ids = Vec::new();
     if !closed {
         let holes: Vec<Vec<Point2>> = polys[1..].iter().map(|p| p.points.clone()).collect();
-        let tris = cap(&polys[0].points, &holes)?;
+        let tris = cap(&polys[0].points, &holes, 0.0)?;
         let fs = faces.id(TopoId::new(&params.feature, FaceRole::StartCap));
         let fe = faces.id(TopoId::new(&params.feature, FaceRole::EndCap));
         for t in &tris {
@@ -260,26 +263,270 @@ pub(crate) fn sweep_path(
     finish(positions, triangles, face_ids, faces)
 }
 
-/// Resamples a closed polygon to `n` points at regular arc length, from its first point.
-fn resample(points: &[Point2], n: usize) -> Vec<Point2> {
-    let m = points.len();
-    let mut cum = vec![0.0; m + 1];
-    for i in 0..m {
-        cum[i + 1] = cum[i] + points[i].distance(points[(i + 1) % m]);
-    }
-    let total = cum[m];
-    let mut out = Vec::with_capacity(n);
-    let mut j = 0;
-    for k in 0..n {
-        let s = total * k as f64 / n as f64;
-        while j + 1 < m && cum[j + 1] < s {
-            j += 1;
+/// Parameter gap under which two section parameters are the same point of the
+/// correspondence (and a parameter snaps to a section's own vertex).
+const PARAM_EPS: f64 = 1e-9;
+
+/// Uniform parameters used to score a start choice between two sections.
+const SCORE_SAMPLES: usize = 64;
+
+/// A loft section ready for matching: its polygon (exact vertices, corners included) in
+/// the section plane and in world coordinates, and its edge lengths.
+struct LoftSection {
+    flat: Vec<Point2>,
+    world: Vec<Point3>,
+    /// Index of the segment run each edge `i → i + 1` belongs to (0, 1, …).
+    run: Vec<usize>,
+    /// Number of segment runs (segments that survived the polygonization).
+    runs: usize,
+    /// Cumulative arc length at each vertex (`cum[m]` is the perimeter).
+    cum: Vec<f64>,
+}
+
+/// Correspondence of a section: `(parameter in [0, 1), vertex index)` in increasing
+/// parameter order, the first one at parameter 0.
+type Order = Vec<(f64, usize)>;
+
+/// A point of a section: `(vertex a, vertex b, t)` on the edge `a → b` (`a == b` for a
+/// vertex of the section itself).
+type Along = (usize, usize, f64);
+
+impl LoftSection {
+    fn new(profile: &Profile, poly: LoopPolygon, reverse: bool) -> Self {
+        let m = poly.points.len();
+        let (flat, edge_segment) = if reverse {
+            // Arête i du contour inversé = arête (m − 2 − i) mod m de l'original.
+            let flat: Vec<Point2> = poly.points.iter().rev().copied().collect();
+            let es: Vec<usize> = (0..m)
+                .map(|i| poly.edge_segment[(2 * m - 2 - i) % m])
+                .collect();
+            (flat, es)
+        } else {
+            (poly.points, poly.edge_segment)
+        };
+        let world = flat.iter().map(|p| profile.to_world(*p)).collect();
+        // Suites d'arêtes issues du même segment, numérotées depuis la première arête
+        // du contour (une suite coupée par le départ du contour est recollée).
+        let mut run = vec![0usize; m];
+        let mut runs = 1;
+        for i in 1..m {
+            if edge_segment[i] != edge_segment[i - 1] {
+                runs += 1;
+            }
+            run[i] = runs - 1;
         }
-        let len = cum[j + 1] - cum[j];
-        let t = if len > 0.0 { (s - cum[j]) / len } else { 0.0 };
-        out.push(points[j].lerp(points[(j + 1) % m], t.clamp(0.0, 1.0)));
+        if runs > 1 && edge_segment[m - 1] == edge_segment[0] {
+            runs -= 1;
+            for r in run.iter_mut().filter(|r| **r == runs) {
+                *r = 0;
+            }
+        }
+        let mut cum = vec![0.0; m + 1];
+        for i in 0..m {
+            cum[i + 1] = cum[i] + flat[i].distance(flat[(i + 1) % m]);
+        }
+        Self {
+            flat,
+            world,
+            run,
+            runs,
+            cum,
+        }
     }
-    out
+
+    fn len(&self) -> usize {
+        self.flat.len()
+    }
+
+    /// Arc-length correspondence starting at vertex `start`.
+    fn by_length(&self, start: usize) -> Order {
+        let m = self.len();
+        let total = self.cum[m];
+        (0..m)
+            .map(|k| {
+                let i = (start + k) % m;
+                let s = if i >= start {
+                    self.cum[i] - self.cum[start]
+                } else {
+                    self.cum[i] + total - self.cum[start]
+                };
+                (s / total, i)
+            })
+            .collect()
+    }
+
+    /// Segment-to-segment correspondence: run `(r + j) mod runs` spans the parameters
+    /// `[j, j + 1] / runs`, by arc length inside the run.
+    fn by_segment(&self, r: usize) -> Order {
+        let m = self.len();
+        let runs = self.runs;
+        let mut length = vec![0.0; runs];
+        for i in 0..m {
+            length[self.run[i]] += self.cum[i + 1] - self.cum[i];
+        }
+        // Premier sommet de la suite r (la suite 0 peut commencer en fin de contour).
+        let first = (0..m)
+            .find(|&i| self.run[i] == r && self.run[(i + m - 1) % m] != r)
+            .unwrap_or(0);
+        let mut out = Vec::with_capacity(m);
+        let mut along = 0.0;
+        for k in 0..m {
+            let i = (first + k) % m;
+            let q = self.run[i];
+            if k > 0 && q != self.run[(i + m - 1) % m] {
+                along = 0.0;
+            }
+            let slot = ((q + runs - r) % runs) as f64;
+            let f = if length[q] > 0.0 {
+                along / length[q]
+            } else {
+                0.0
+            };
+            out.push(((slot + f) / runs as f64, i));
+            along += self.cum[i + 1] - self.cum[i];
+        }
+        out
+    }
+
+    /// Points at the sorted parameters `us` along the correspondence `order`: the exact
+    /// vertex where a parameter meets one, a point of the edge otherwise.
+    fn sample(&self, order: &Order, us: &[f64]) -> Vec<Along> {
+        let m = order.len();
+        let mut j = 0;
+        us.iter()
+            .map(|&u| {
+                while j + 1 < m && order[j + 1].0 <= u + PARAM_EPS {
+                    j += 1;
+                }
+                let (p0, a) = order[j];
+                let (p1, b) = if j + 1 < m {
+                    order[j + 1]
+                } else {
+                    (1.0, order[0].1)
+                };
+                if u - p0 <= PARAM_EPS {
+                    (a, a, 0.0)
+                } else if p1 - u <= PARAM_EPS {
+                    (b, b, 0.0)
+                } else {
+                    (a, b, (u - p0) / (p1 - p0))
+                }
+            })
+            .collect()
+    }
+
+    fn world_at(&self, s: Along) -> Point3 {
+        if s.0 == s.1 {
+            self.world[s.0]
+        } else {
+            self.world[s.0].lerp(self.world[s.1], s.2)
+        }
+    }
+
+    fn flat_at(&self, s: Along) -> Point2 {
+        if s.0 == s.1 {
+            self.flat[s.0]
+        } else {
+            self.flat[s.0].lerp(self.flat[s.1], s.2)
+        }
+    }
+}
+
+/// Largest fold aimed for between the two triangles of a side quadrilateral.
+const MAX_FOLD_DEG: f64 = 3.0;
+
+/// Upper bound of the rings inserted between two sections.
+const MAX_STEPS: usize = 64;
+
+/// Number of ring intervals between two matched rings so that the twist of each
+/// quadrilateral (its non-planarity) folds it by at most about [`MAX_FOLD_DEG`].
+///
+/// Conception (français) : le quadrilatère `a0 b0 b1 a1` est un morceau de surface
+/// réglée ; son gauchissement est la composante normale de `(b1 − a1) − (b0 − a0)`.
+/// Découpé en `s` tranches le long des génératrices, ce gauchissement est divisé par
+/// `s`, et l'angle de pli entre ses deux triangles vaut environ gauchissement / (s ·
+/// largeur). Un quadrilatère plan (tronc de pyramide) ne demande aucune tranche.
+fn loft_steps(r0: &[Point3], r1: &[Point3]) -> usize {
+    let n = r0.len();
+    let fold = MAX_FOLD_DEG.to_radians();
+    let mut need = 1.0f64;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (e0, e1) = (r0[j] - r0[i], r1[j] - r1[i]);
+        let along = (r1[i] - r0[i]) + (r1[j] - r0[j]);
+        let Some(normal) = (e0 + e1).cross(along).normalized() else {
+            continue;
+        };
+        let width = e0.length().max(e1.length());
+        if width > 0.0 {
+            need = need.max((e1 - e0).dot(normal).abs() / (width * fold));
+        }
+    }
+    let mut steps = if need.is_finite() {
+        (need.ceil() as usize).clamp(1, MAX_STEPS)
+    } else {
+        MAX_STEPS
+    };
+    // L'estimation est approchée : contrôle sur les plis réels, raffinement au besoin.
+    loop {
+        let worst = worst_fold(r0, r1, steps);
+        if worst <= fold || steps >= MAX_STEPS {
+            return steps;
+        }
+        let grow = (steps as f64 * worst / fold).ceil() as usize;
+        steps = grow.clamp(steps + 1, MAX_STEPS);
+    }
+}
+
+/// Splits the quadrilateral `a0 b0 b1 a1` (rings `0` then `1`) by its shorter
+/// diagonal; returns the two triangles.
+fn split_quad(a0: u32, b0: u32, a1: u32, b1: u32, p: impl Fn(u32) -> Point3) -> [[u32; 3]; 2] {
+    if (p(b0) - p(a1)).length_squared() < (p(b1) - p(a0)).length_squared() {
+        [[a0, b0, a1], [b0, b1, a1]]
+    } else {
+        [[a0, b0, b1], [a0, b1, a1]]
+    }
+}
+
+/// Largest angle (radians) between the two triangles of a side quadrilateral when
+/// `r0 → r1` is cut into `steps` slices.
+fn worst_fold(r0: &[Point3], r1: &[Point3], steps: usize) -> f64 {
+    let n = r0.len();
+    let mut worst = 0.0f64;
+    for j in 0..steps {
+        let (t0, t1) = (j as f64 / steps as f64, (j + 1) as f64 / steps as f64);
+        for i in 0..n {
+            let k = (i + 1) % n;
+            let pts = [
+                r0[i].lerp(r1[i], t0),
+                r0[k].lerp(r1[k], t0),
+                r0[i].lerp(r1[i], t1),
+                r0[k].lerp(r1[k], t1),
+            ];
+            let p = |v: u32| pts[v as usize];
+            let normal = |t: [u32; 3]| (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalized();
+            let [ta, tb] = split_quad(0, 1, 2, 3, p);
+            if let (Some(na), Some(nb)) = (normal(ta), normal(tb)) {
+                worst = worst.max(na.dot(nb).clamp(-1.0, 1.0).acos());
+            }
+        }
+    }
+    worst
+}
+
+/// Sum of squared distances between two sections at uniform parameters.
+fn order_cost(a: &LoftSection, oa: &Order, b: &LoftSection, ob: &Order) -> f64 {
+    let us: Vec<f64> = (0..SCORE_SAMPLES)
+        .map(|j| j as f64 / SCORE_SAMPLES as f64)
+        .collect();
+    a.sample(oa, &us)
+        .into_iter()
+        .zip(b.sample(ob, &us))
+        .map(|(sa, sb)| {
+            let d = a.world_at(sa) - b.world_at(sb);
+            d.dot(d)
+        })
+        .sum()
 }
 
 /// Lofts between `sections` (in order), each a profile with one outer loop.
@@ -298,7 +545,7 @@ pub(crate) fn loft(
             "a loft needs at least two sections".into(),
         ));
     }
-    let mut polys = Vec::with_capacity(sections.len());
+    let mut secs = Vec::with_capacity(sections.len());
     for s in sections {
         if !s.holes().is_empty() {
             return Err(KernelError::unsupported(
@@ -314,44 +561,72 @@ pub(crate) fn loft(
                 "loop collapses to fewer than 3 points".into(),
             ));
         }
-        polys.push(p.points);
+        let reverse = s.normal().dot(sections[0].normal()) < 0.0;
+        secs.push(LoftSection::new(s, p, reverse));
     }
-    let n = polys.iter().map(Vec::len).max().unwrap_or(3).clamp(16, 720);
-    // Sections rééchantillonnées, alignées (sens et départ) sur la précédente.
-    let mut rings: Vec<Vec<Point3>> = Vec::with_capacity(sections.len());
-    let mut flats: Vec<Vec<Point2>> = Vec::with_capacity(sections.len());
-    for (k, s) in sections.iter().enumerate() {
-        let mut flat = resample(&polys[k], n);
-        if k > 0 && s.normal().dot(sections[0].normal()) < 0.0 {
-            flat.reverse();
-        }
-        let world: Vec<Point3> = flat.iter().map(|p| s.to_world(*p)).collect();
-        let (flat, world) = match rings.last() {
-            None => (flat, world),
-            Some(prev) => {
-                let best = (0..n)
-                    .map(|off| {
-                        let e: f64 = (0..n)
-                            .map(|i| {
-                                let d = world[(i + off) % n] - prev[i];
-                                d.dot(d)
-                            })
-                            .sum();
-                        (e, off)
-                    })
-                    .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                    .map_or(0, |b| b.1);
-                (
-                    (0..n).map(|i| flat[(i + best) % n]).collect(),
-                    (0..n).map(|i| world[(i + best) % n]).collect(),
-                )
+    // Correspondance entre sections (revue doc 19, R-1801) : segment à segment quand
+    // toutes les sections ont le même nombre de segments, sinon à abscisse curviligne ;
+    // départ choisi au plus près de la section précédente.
+    let by_segment = secs[0].runs > 1 && secs.iter().all(|s| s.runs == secs[0].runs);
+    let mut orders: Vec<Order> = Vec::with_capacity(secs.len());
+    for (k, s) in secs.iter().enumerate() {
+        let candidates = if by_segment { s.runs } else { s.len() };
+        let make = |c: usize| {
+            if by_segment {
+                s.by_segment(c)
+            } else {
+                s.by_length(c)
             }
         };
-        flats.push(flat);
-        rings.push(world);
+        let order = match orders.last() {
+            None => make(0),
+            Some(prev) => (0..candidates)
+                .map(|c| {
+                    let o = make(c);
+                    (order_cost(s, &o, &secs[k - 1], prev), c, o)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                .map(|(_, _, o)| o)
+                .unwrap_or_else(|| make(0)),
+        };
+        orders.push(order);
     }
-    let last = rings.len() - 1;
-    let positions: Vec<Point3> = rings.iter().flatten().copied().collect();
+    // Paramètres communs : réunion des sommets de toutes les sections, pour que chaque
+    // coin et chaque point de raccord de chaque section soit un sommet du maillage.
+    let mut us: Vec<f64> = orders.iter().flatten().map(|&(u, _)| u).collect();
+    us.sort_by(f64::total_cmp);
+    let mut common: Vec<f64> = Vec::with_capacity(us.len());
+    for u in us {
+        let fresh = common.last().is_none_or(|&l| u - l > PARAM_EPS);
+        if fresh && 1.0 - u > PARAM_EPS {
+            common.push(u);
+        }
+    }
+    let n = common.len();
+    let mut rings: Vec<Vec<Point3>> = Vec::with_capacity(secs.len());
+    let mut flats: Vec<Vec<Point2>> = Vec::with_capacity(secs.len());
+    for (s, o) in secs.iter().zip(&orders) {
+        let at = s.sample(o, &common);
+        rings.push(at.iter().map(|&x| s.world_at(x)).collect());
+        flats.push(at.iter().map(|&x| s.flat_at(x)).collect());
+    }
+    // Anneaux intermédiaires (R-1801) : entre deux sections, la surface réglée est
+    // gauche (ses génératrices tournent) ; sans subdivision, chaque quadrilatère allant
+    // d'une section à l'autre se pliait en deux triangles très différents (stries).
+    let mut all: Vec<Vec<Point3>> = vec![rings[0].clone()];
+    let mut section_ring = vec![0usize];
+    for k in 0..rings.len() - 1 {
+        let (r0, r1) = (&rings[k], &rings[k + 1]);
+        let steps = loft_steps(r0, r1);
+        for j in 1..steps {
+            let t = j as f64 / steps as f64;
+            all.push(r0.iter().zip(r1).map(|(a, b)| a.lerp(*b, t)).collect());
+        }
+        all.push(r1.clone());
+        section_ring.push(all.len() - 1);
+    }
+    let last = all.len() - 1;
+    let positions: Vec<Point3> = all.iter().flatten().copied().collect();
     let vid = |i: usize, k: usize| -> u32 { (k * n + i % n) as u32 };
     let mut faces = Faces::default();
     let mut triangles = Vec::new();
@@ -359,13 +634,13 @@ pub(crate) fn loft(
     let fs = faces.id(TopoId::new(feature, FaceRole::StartCap));
     let fe = faces.id(TopoId::new(feature, FaceRole::EndCap));
     // Bouchons : triangulés dans le plan de leur section (sens rétabli au besoin).
-    for (k, f) in [(0usize, fs), (last, fe)] {
-        let mut pts = flats[k].clone();
+    for (s, k, f) in [(0usize, 0usize, fs), (flats.len() - 1, last, fe)] {
+        let mut pts = flats[s].clone();
         let reversed = kernel_api::polygon_signed_area(&pts) < 0.0;
         if reversed {
             pts.reverse();
         }
-        let tris = cap(&pts, &[])?;
+        let tris = cap(&pts, &[], chord * 1e-3)?;
         for t in &tris {
             let mut idx = t.map(|i| i as usize);
             if reversed {
@@ -381,18 +656,21 @@ pub(crate) fn loft(
         }
     }
     for k in 0..last {
+        // Intervalle entre sections auquel appartient l'anneau k.
+        let interval = section_ring.partition_point(|&r| r <= k) - 1;
         let f = faces.id(TopoId::new(
             feature,
             FaceRole::Side {
                 loop_index: 0,
-                segment_index: k as u32 + 1,
+                segment_index: interval as u32 + 1,
             },
         ));
         for i in 0..n {
             let (a0, b0, a1, b1) = (vid(i, k), vid(i + 1, k), vid(i, k + 1), vid(i + 1, k + 1));
-            triangles.push([a0, b0, b1]);
+            // Quadrilatère gauche coupé par sa plus courte diagonale : pli le plus
+            // faible, triangles les moins effilés.
+            triangles.extend(split_quad(a0, b0, a1, b1, |v| positions[v as usize]));
             face_ids.push(f);
-            triangles.push([a0, b1, a1]);
             face_ids.push(f);
         }
     }
@@ -467,5 +745,36 @@ mod tests {
         // Tronc de pyramide : h/3 (A1 + A2 + √(A1·A2)).
         let exact = 6.0 / 3.0 * (16.0 + 4.0 + 8.0);
         assert!((m.volume() - exact).abs() < 1e-6, "{} {exact}", m.volume());
+        // Faces planes : ni anneau intermédiaire ni sommet ajouté (R-1801).
+        assert_eq!(m.positions.len(), 8);
+    }
+
+    /// Largest angle (degrees) between the two triangles of each side quadrilateral
+    /// (side triangles come in pairs, after the caps).
+    fn worst_quad_fold(m: &Mesh) -> f64 {
+        let first = m.face_ids.iter().position(|&f| f >= 2).expect("sides");
+        let unit = |t: usize| m.normals[t].normalized().expect("normal");
+        (first..m.triangles.len())
+            .step_by(2)
+            .map(|t| {
+                unit(t)
+                    .dot(unit(t + 1))
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees()
+            })
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn r1801_side_quads_are_nearly_planar() {
+        // Rectangle → cercle : avant, chaque quadrilatère allait d'une section à l'autre
+        // et se pliait jusqu'à ~45° en deux triangles (les stries de la capture).
+        let at = |z: f64| Transform3::translation(Vec3::new(0.0, 0.0, z));
+        let base = Profile::rectangle(at(0.0), -10.0, -10.0, 20.0, 20.0).expect("base");
+        let top = Profile::circle(at(25.0), 0.0, 0.0, 6.0).expect("top");
+        let (m, _) = loft(&[base, top], "L", 0.01).expect("loft");
+        let fold = worst_quad_fold(&m);
+        assert!(fold <= MAX_FOLD_DEG + 0.5, "worst fold {fold}°");
     }
 }

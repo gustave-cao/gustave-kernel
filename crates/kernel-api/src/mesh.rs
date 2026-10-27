@@ -394,6 +394,12 @@ impl Mesh {
         // moyenne sur toute la face mélangeait les pans d'un lissage carré → carré et
         // produisait des bandes claires et sombres.
         let crease_cos = SMOOTH_CREASE_DEG.to_radians().cos();
+        // Fondu (revue doc 19, R-1801) : entre la moitié de l'angle de pli et l'angle de
+        // pli, le poids d'un voisin décroît continûment au lieu de tomber d'un coup. Un
+        // pli qui s'efface peu à peu (lissage d'un coin vif vers un arrondi) ne montre
+        // plus de cassure nette dans l'ombrage là où il passe sous le seuil.
+        let full_cos = (SMOOTH_CREASE_DEG / 2.0).to_radians().cos();
+        let blend = |c: f64| ((c - crease_cos) / (full_cos - crease_cos)).clamp(0.0, 1.0);
         let nt = self.triangles.len();
         let unit: Vec<Vec3> = (0..nt)
             .map(|ti| {
@@ -433,8 +439,13 @@ impl Mesh {
             for &v in t {
                 let mut acc = Vec3::ZERO;
                 for &(tj, w) in &corners[&(v, f)] {
-                    if tj == ti || unit[tj].dot(own) >= crease_cos {
-                        acc += self.normals.get(tj).copied().unwrap_or(Vec3::ZERO) * w;
+                    let k = if tj == ti {
+                        1.0
+                    } else {
+                        blend(unit[tj].dot(own))
+                    };
+                    if k > 0.0 {
+                        acc += self.normals.get(tj).copied().unwrap_or(Vec3::ZERO) * (w * k);
                     }
                 }
                 let u = acc.normalized().unwrap_or(Vec3::Z);
