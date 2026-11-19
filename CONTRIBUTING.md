@@ -64,8 +64,8 @@ Pas de `unwrap()` ni de `panic!` sur des données utilisateur, rustdoc des élé
 chaînes d'interface en français et en anglais, nouvelle dépendance justifiée (licence de la
 liste de `deny.toml`). Le fichier `deny.toml` est le même dans tous les dépôts de la suite.
 
-Les crates partagées des autres dépôts (`gustave-core`, `gustave-kernel`, `gustave-ui`) sont
-des dépendances Git étiquetées. Pour développer avec une copie locale, ajouter un
+Les crates partagées des autres dépôts (`gustave-core`, `gustave-kernel`, `gustave-ui`,
+`cuvier`) sont des dépendances Git étiquetées. Pour développer avec une copie locale, ajouter un
 `[patch."https://github.com/gustave-cao/<dépôt>"]` vers les chemins locaux dans
 `.cargo/config.toml` (non versionné).
 
