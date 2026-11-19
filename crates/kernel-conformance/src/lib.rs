@@ -395,13 +395,9 @@ pub fn box_mass_properties<K: Kernel>(k: &K) -> Outcome {
                 "I[{i}][{i}] {} vs {e}",
                 mp.inertia[i][i]
             );
-            for j in 0..3 {
+            for (j, v) in mp.inertia[i].iter().enumerate() {
                 if i != j {
-                    ensure!(
-                        mp.inertia[i][j].abs() <= 1e-9 * e,
-                        "I[{i}][{j}] = {}",
-                        mp.inertia[i][j]
-                    );
+                    ensure!(v.abs() <= 1e-9 * e, "I[{i}][{j}] = {v}");
                 }
             }
         }
