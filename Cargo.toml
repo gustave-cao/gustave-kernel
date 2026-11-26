@@ -11,8 +11,8 @@ repository = "https://github.com/gustave-cao/gustave-kernel"
 authors = ["Gustave contributors"]
 
 [workspace.dependencies]
-gustave-math = { path = "../gustave-core/crates/gustave-math", version = "0.1" }
-gustave-geom = { path = "../gustave-core/crates/gustave-geom", version = "0.1" }
+gustave-math = { git = "https://github.com/gustave-cao/gustave-core", tag = "v0.1.0-alpha.1", version = "0.1" }
+gustave-geom = { git = "https://github.com/gustave-cao/gustave-core", tag = "v0.1.0-alpha.1", version = "0.1" }
 gustave-topo-naming = { path = "crates/gustave-topo-naming", version = "0.1" }
 kernel-api = { path = "crates/kernel-api", version = "0.1" }
 kernel-mesh = { path = "crates/kernel-mesh", version = "0.1" }
