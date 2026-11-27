@@ -118,8 +118,8 @@ dependencies = [
 
 [[package]]
 name = "gustave-geom"
-version = "0.1.0"
-source = "git+https://github.com/gustave-cao/gustave-core?tag=v0.1.0-alpha.1#f9732e884f198da37b93f12254511d7d65b94561"
+version = "0.1.1"
+source = "git+https://github.com/gustave-cao/gustave-core?tag=v0.1.1#4b32985ba176c902d925b42806464a46c4f80d11"
 dependencies = [
  "gustave-math",
  "serde",
@@ -128,8 +128,8 @@ dependencies = [
 
 [[package]]
 name = "gustave-math"
-version = "0.1.0"
-source = "git+https://github.com/gustave-cao/gustave-core?tag=v0.1.0-alpha.1#f9732e884f198da37b93f12254511d7d65b94561"
+version = "0.1.1"
+source = "git+https://github.com/gustave-cao/gustave-core?tag=v0.1.1#4b32985ba176c902d925b42806464a46c4f80d11"
 dependencies = [
  "serde",
 ]
