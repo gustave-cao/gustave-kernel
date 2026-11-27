@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "gustave-geom"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "gustave-math",
  "serde",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "gustave-math"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
