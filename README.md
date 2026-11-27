@@ -7,6 +7,7 @@ et suite de conformance. Spécification : `docs/01-ARCHITECTURE.md` §2–§3 et
 `docs/adr/0002-noyau-geometrique.md` du dépôt méta.
 
 - Licence : Apache-2.0
+- Copyright 2026 Gustave contributors — Apache-2.0 (`LICENSE`, `NOTICE`)
 - Statut : `gustave-topo-naming`, `kernel-api`, `kernel-mesh` (avec chanfreins et congés),
   `kernel-conformance` (avec le corpus de nommage topologique) et `kernel-step` (STEP)
   utilisables ; backend OCCT (`kernel-occt-sys`, `kernel-occt`) à venir.
